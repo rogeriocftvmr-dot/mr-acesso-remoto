@@ -6,10 +6,11 @@ import 'dart:async';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
-import '../../common.dart';
+import '../../common.dart' hide Dialog;
 import '../../consts.dart';
 import '../../models/dvr_client_registry.dart';
 import '../../models/dvr_model.dart';
