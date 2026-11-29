@@ -1,0 +1,184 @@
+// Caminho no repositório: flutter/lib/models/dvr_model.dart
+// Painel DVR do MR Acesso Remoto — fase 1.
+// NADA com o nome do aplicativo original aparece em nenhum texto visível
+// deste arquivo.
+import 'package:get/get.dart';
+
+import 'dvr_client_registry.dart';
+
+/// Estado de um quadro da grade, derivado do que o próprio RemotePage já
+/// expõe (pi.isSet, waitForFirstImage) mais o tempo desde o início da
+/// conexão. O texto do erro exato vem do diálogo que o próprio RemotePage
+/// mostra dentro do quadro.
+enum DvrCellStatus {
+  idle,
+  connecting,
+  connected,
+  noProgress,
+}
+
+/// Um lugar na grade: o cliente + se a sessão está montada + quantas vezes
+/// a sessão já foi reiniciada. Mudar o `sessionNonce` remonta o RemotePage
+/// com outra chave e abre uma sessão nova — é o "Tentar de novo".
+class DvrSlot {
+  final DvrClient client;
+  final int sessionNonce;
+  final bool mounted;
+  final DateTime? startedAt;
+
+  const DvrSlot({
+    required this.client,
+    this.sessionNonce = 0,
+    this.mounted = false,
+    this.startedAt,
+  });
+
+  DvrSlot copyWith({
+    int? sessionNonce,
+    bool? mounted,
+    DateTime? startedAt,
+  }) {
+    return DvrSlot(
+      client: client,
+      sessionNonce: sessionNonce ?? this.sessionNonce,
+      mounted: mounted ?? this.mounted,
+      startedAt: startedAt ?? this.startedAt,
+    );
+  }
+}
+
+class DvrModel {
+  final DvrClientRegistry registry = DvrClientRegistry();
+
+  /// Clientes cadastrados (a lista do registro).
+  final RxList<DvrClient> clients = <DvrClient>[].obs;
+
+  /// Lugares na grade. Um lugar sem sessão montada mostra a águia e o
+  /// botão "Conectar".
+  final RxList<DvrSlot> slots = <DvrSlot>[].obs;
+
+  /// Quadro com o mouse em cima — é ele que recebe teclado e cliques.
+  final RxnString activeCellId = RxnString();
+
+  /// Quadro em tela cheia dentro do painel (2 cliques). null = grade.
+  final RxnString focusedCellId = RxnString();
+
+  /// Id dos quadros com vídeo ao vivo (informado por cada DvrCell).
+  final RxMap<String, bool> cellConnected = <String, bool>{}.obs;
+
+  int get connectedCount => cellConnected.values.where((v) => v).length;
+
+  /// Quantidade de colunas da grade pela regra 1, 4, 8, 16.
+  /// 1 cliente = 1 coluna (tela cheia); 2 a 4 = 2; 5 a 8 = 4; 9 a 16 = 4.
+  static int columnsForCount(int count) {
+    if (count <= 1) return 1;
+    if (count <= 4) return 2;
+    return 4;
+  }
+
+  Future<void> loadClients() async {
+    clients.value = await registry.load();
+  }
+
+  Future<void> addClient(DvrClient client) async {
+    clients.value = await registry.add(client);
+  }
+
+  Future<void> updateClient(DvrClient client) async {
+    clients.value = await registry.update(client);
+    final index = slots.indexWhere((s) => s.client.id == client.id);
+    if (index >= 0) {
+      slots[index] = DvrSlot(
+        client: client,
+        sessionNonce: slots[index].sessionNonce,
+        mounted: slots[index].mounted,
+        startedAt: slots[index].startedAt,
+      );
+    }
+  }
+
+  Future<void> removeClient(String id) async {
+    clients.value = await registry.remove(id);
+    slots.removeWhere((s) => s.client.id == id);
+    if (activeCellId.value == id) activeCellId.value = null;
+    if (focusedCellId.value == id) focusedCellId.value = null;
+  }
+
+  void toggleSelect(String id, bool value) {
+    final index = clients.indexWhere((c) => c.id == id);
+    if (index < 0) return;
+    clients[index] = clients[index].copyWith(selected: value);
+  }
+
+  void selectAll(bool value) {
+    for (var i = 0; i < clients.length; i++) {
+      clients[i] = clients[i].copyWith(selected: value);
+    }
+  }
+
+  /// Monta (ou remonta) a sessão do cliente na grade.
+  void connectClient(DvrClient client) {
+    final index = slots.indexWhere((s) => s.client.id == client.id);
+    final now = DateTime.now();
+    if (index < 0) {
+      slots.add(DvrSlot(
+        client: client,
+        sessionNonce: 0,
+        mounted: true,
+        startedAt: now,
+      ));
+    } else {
+      slots[index] = slots[index].copyWith(
+        sessionNonce: slots[index].sessionNonce + 1,
+        mounted: true,
+        startedAt: now,
+      );
+    }
+  }
+
+  /// "Logar todos": monta a sessão de cada cliente marcado que ainda não
+  /// está ao vivo. Quem já está ao vivo não reinicia.
+  void connectSelected() {
+    for (final client in clients) {
+      if (!client.selected) continue;
+      if (cellConnected[client.id] == true) continue;
+      connectClient(client);
+    }
+  }
+
+  /// Desmonta a sessão do cliente (o RemotePage fecha a sessão ao sair
+  /// da árvore).
+  void disconnectClient(String id) {
+    final index = slots.indexWhere((s) => s.client.id == id);
+    if (index < 0) return;
+    slots[index] = slots[index].copyWith(mounted: false, startedAt: null);
+    cellConnected.remove(id);
+    if (activeCellId.value == id) activeCellId.value = null;
+    if (focusedCellId.value == id) focusedCellId.value = null;
+  }
+
+  void disconnectAll() {
+    for (var i = 0; i < slots.length; i++) {
+      slots[i] = slots[i].copyWith(mounted: false, startedAt: null);
+    }
+    cellConnected.clear();
+    activeCellId.value = null;
+    focusedCellId.value = null;
+  }
+
+  void setActiveCell(String? id) {
+    if (activeCellId.value != id) activeCellId.value = id;
+  }
+
+  void toggleFocusedCell(String id) {
+    focusedCellId.value = focusedCellId.value == id ? null : id;
+  }
+
+  void setCellConnected(String id, bool connected) {
+    if (connected) {
+      cellConnected[id] = true;
+    } else {
+      cellConnected.remove(id);
+    }
+  }
+}
