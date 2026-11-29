@@ -3098,13 +3098,18 @@ String getWindowName({WindowType? overrideType}) {
       return "Port Forward - $name";
     case WindowType.RemoteDesktop:
       return "Remote Desktop - $name";
-    default:
+      case WindowType.DvrPanel: return "Painel DVR - $name";
+      default:
       break;
   }
   return name;
 }
 
 String getWindowNameWithId(String id, {WindowType? overrideType}) {
+    // Janelas sem cliente (como o painel DVR) não têm ID para mostrar.
+    if (id.isEmpty) {
+        return getWindowName(overrideType: overrideType);
+    }
   return "${DesktopTab.tablabelGetter(id).value} - ${getWindowName(overrideType: overrideType)}";
 }
 
