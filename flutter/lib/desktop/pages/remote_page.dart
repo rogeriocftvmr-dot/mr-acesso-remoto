@@ -48,6 +48,7 @@ class RemotePage extends StatefulWidget {
     this.switchUuid,
     this.forceRelay,
     this.isSharedPassword,
+      this.embedded = false,
   }) : super(key: key) {
     initSharedStates(id);
   }
@@ -63,6 +64,7 @@ class RemotePage extends StatefulWidget {
   final String? switchUuid;
   final bool? forceRelay;
   final bool? isSharedPassword;
+    final bool embedded;
   final SimpleWrapper<State<RemotePage>?> _lastState = SimpleWrapper(null);
   final DesktopTabController? tabController;
 
@@ -785,13 +787,18 @@ class _RemotePageState extends State<RemotePage>
               // Use Overlay to enable rebuild every time on menu button click.
               // Hide toolbar when relative mouse mode is active to prevent
               // cursor from escaping to toolbar area.
-              Obx(() => _ffi.inputModel.relativeMouseMode.value
-                  ? const Offstage()
-                  : _ffi.ffiModel.pi.isSet.isTrue
-                      ? Overlay(initialEntries: [
-                          OverlayEntry(builder: remoteToolbar)
-                        ])
-                      : remoteToolbar(context)),
+                // No painel DVR a barra flutuante não aparece: cada quadro tem
+                // a sua mini-barra e a barra flutuante cobriria o quadro.
+                // (Definir hide no ToolbarState não basta: o init() dele
+                // sobrescreve hide a partir da opção de sessão.)
+                if (!widget.embedded)
+                                Obx(() => _ffi.inputModel.relativeMouseMode.value
+                    ? const Offstage()
+                    : _ffi.ffiModel.pi.isSet.isTrue
+                        ? Overlay(initialEntries: [
+                            OverlayEntry(builder: remoteToolbar)
+                          ])
+                        : remoteToolbar(context)),
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
             ],
           ),
