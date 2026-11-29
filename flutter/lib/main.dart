@@ -14,6 +14,7 @@ import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_view_camera_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_port_forward_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';
+import 'package:flutter_hbb/desktop/screen/desktop_dvr_panel_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_terminal_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -91,6 +92,15 @@ Future<void> main(List<String> args) async {
           argument,
           kAppTypeDesktopPortForward,
         );
+        break;
+      case WindowType.DvrPanel:
+        // O painel DVR não usa DesktopType: com desktopType nulo, o
+        // connect() da janela DVR encaminha para a janela principal
+        // (é o que o botão "Arquivos" de cada quadro precisa).
+        runMultiWindow(
+          argument,
+          kAppTypeDesktopDvrPanel,
+      );
         break;
       case WindowType.Terminal:
         desktopType = DesktopType.terminal;
@@ -236,6 +246,11 @@ void runMultiWindow(
         params: argument,
       );
       break;
+    case kAppTypeDesktopDvrPanel:
+      widget = DesktopDvrPanelScreen(
+        params: argument,
+    );
+      break;
     default:
       // no such appType
       exit(0);
@@ -284,6 +299,9 @@ void runMultiWindow(
       break;
     case kAppTypeDesktopTerminal:
       await restoreWindowPosition(WindowType.Terminal, windowId: kWindowId!);
+      break;
+    case kAppTypeDesktopDvrPanel:
+      await restoreWindowPosition(WindowType.DvrPanel, windowId: kWindowId!);
       break;
     default:
       // no such appType
