@@ -18,6 +18,7 @@ enum WindowType {
   ViewCamera,
   PortForward,
   Terminal,
+  DvrPanel,
   Unknown
 }
 
@@ -36,6 +37,7 @@ extension Index on int {
         return WindowType.PortForward;
       case 5:
         return WindowType.Terminal;
+      case 6: return WindowType.DvrPanel;
       default:
         return WindowType.Unknown;
     }
@@ -65,6 +67,7 @@ class RustDeskMultiWindowManager {
   final List<int> _viewCameraWindows = List.empty(growable: true);
   final List<int> _portForwardWindows = List.empty(growable: true);
   final List<int> _terminalWindows = List.empty(growable: true);
+  final List<int> _dvrPanelWindows = List.empty(growable: true);
 
   moveTabToNewWindow(int windowId, String peerId, String sessionId,
       WindowType windowType) async {
@@ -312,6 +315,19 @@ class RustDeskMultiWindowManager {
       connToken: connToken,
     );
   }
+  /// Abre a janela do painel DVR. Reusa a janela escondida quando ela já
+  /// existe (o handler dentro da janela mostra-a de novo e limpa a grade.)
+  /// O painel não tem ID de cliente: o remoteId vai vazio e o título fica
+  /// só "Painel DVR - MR Acesso Remoto" (ver getWindowNameWithId em
+  /// common.dart).
+  Future<MultiWindowCallResult> newDvrPanel() async {
+    return await newSession(
+      WindowType.DvrPanel,
+      kWindowEventNewDvrPanel,
+      '',
+      _dvrPanelWindows,
+  );
+  }
 
   Future<MultiWindowCallResult> newViewCamera(
     String remoteId, {
@@ -431,6 +447,7 @@ class RustDeskMultiWindowManager {
         return _portForwardWindows;
       case WindowType.Terminal:
         return _terminalWindows;
+      case WindowType.DvrPanel: return _dvrPanelWindows;
       case WindowType.Unknown:
         break;
     }
@@ -455,6 +472,8 @@ class RustDeskMultiWindowManager {
         break;
       case WindowType.Terminal:
         _terminalWindows.clear();
+        break;
+      case WindowType.DvrPanel: _dvrPanelWindows.clear(); break;
       case WindowType.Unknown:
         break;
     }
