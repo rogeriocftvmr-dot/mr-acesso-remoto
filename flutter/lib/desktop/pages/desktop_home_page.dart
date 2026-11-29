@@ -209,6 +209,8 @@ _buildStatusPill(context),
             child: const Text('Trocar papel'),
           ),
           _buildSupportButton(context),
+          if (bind.mainGetOptionSync(key: 'mr-role') == 'technician')
+            _buildDvrButton(context),
           IconButton(
             icon: const Icon(Icons.settings, color: MyTheme.accent),
             tooltip: 'Configurações',
@@ -296,7 +298,23 @@ _buildStatusPill(context),
                                   ),
                         );
             }
-
+            Widget _buildDvrButton(BuildContext context) {
+                  return ElevatedButton.icon(
+                          onPressed: () async {
+                                    if (stateGlobal.svcStatus.value != SvcStatus.ready) {
+                                              showToast('Aguarde o serviço ficar pronto');
+                                              return;
+                                    }
+                                    await rustDeskWinManager.newDvrPanel();
+                          },
+                          icon: const Icon(Icons.grid_view, size: 18, color: Colors.white),
+                          label: const Text('Painel DVR', style: TextStyle(color: Colors.white)),
+                          style: ElevatedButton.styleFrom(
+                                    backgroundColor: MyTheme.accent,
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  ),
+                        );
+            }
             void _openLicensePage() {
                   Navigator.of(context).push(
                           MaterialPageRoute(
