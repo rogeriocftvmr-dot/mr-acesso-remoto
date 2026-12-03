@@ -284,7 +284,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                   decoration: BoxDecoration(
                     borderRadius:
                         const BorderRadius.all(Radius.circular(13)),
-                    border: Border.all(color: MyTheme.accent),
+                    border: Border.all(color: MyTheme.hudBorderCyan),
                   ),
                   padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
                   child: Column(
@@ -293,7 +293,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                       const Text(
                         'Sessões recentes',
                         style: TextStyle(
-                          color: MyTheme.accent,
+                          color: MyTheme.hudCyan,
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
                         ),
@@ -370,14 +370,14 @@ class _ConnectionPageState extends State<ConnectionPage>
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
       decoration: BoxDecoration(
           borderRadius: const BorderRadius.all(Radius.circular(13)),
-          border: Border.all(color: MyTheme.accent)),
+          border: Border.all(color: MyTheme.hudBorderCyan)),
       child: Ink(
         child: Column(
           children: [
             const Text(
               'Conectar a um computador',
               style: TextStyle(
-                color: MyTheme.accent,
+                color: MyTheme.hudCyan,
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
               ),
