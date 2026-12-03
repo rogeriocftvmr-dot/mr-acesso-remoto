@@ -486,19 +486,20 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateOrientation());
     // MR Acesso Remoto: diálogo de atualização quando houver build nova.
     MrUpdateService.latestUpdate.addListener(_maybeShowUpdateDialog);
-// MR Acesso Remoto: mostra o diálogo de atualização uma vez por abertura,
-    // quando o serviço já achou uma build nova (e ela não foi dispensada).
-    void _maybeShowUpdateDialog() {
-      if (!mounted) return;
-      if (MrUpdateService.dialogShownThisSession) return;
-      final info = MrUpdateService.latestUpdate.value;
-      if (info == null) return;
-      if (MrUpdateService.dismissedForBuild(info.build)) return;
-      final context = globalKey.currentContext;
-      if (context == null) return;
-      MrUpdateService.dialogShownThisSession = true;
-      MrUpdateService.showUpdateDialog(context, info);
     }
+
+// MR Acesso Remoto: mostra o diálogo de atualização uma vez por abertura,
+  // quando o serviço já achou uma build nova (e ela não foi dispensada).
+  void _maybeShowUpdateDialog() {
+    if (!mounted) return;
+    if (MrUpdateService.dialogShownThisSession) return;
+    final info = MrUpdateService.latestUpdate.value;
+    if (info == null) return;
+    if (MrUpdateService.dismissedForBuild(info.build)) return;
+    final context = globalKey.currentContext;
+    if (context == null) return;
+    MrUpdateService.dialogShownThisSession = true;
+    MrUpdateService.showUpdateDialog(context, info);
   }
 
   @override
