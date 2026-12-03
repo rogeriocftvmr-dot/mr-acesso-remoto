@@ -29,9 +29,11 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import com.hjq.permissions.XXPermissions
@@ -332,6 +334,56 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "install_apk" -> {
+                    // MR Acesso Remoto: instala o APK baixado pela
+                    // atualização dentro do app.
+                    if (call.arguments is String) {
+                        val apkFile = File(call.arguments as String)
+                        if (!apkFile.exists()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                    !packageManager.canRequestPackageInstalls()
+                                    ) {
+                                // Sem a permissão, abre a tela do sistema
+                                // para permitir "instalar apps desconhecidos"
+                                // — o usuário permite uma vez só.
+                                val settingsIntent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
+                                    ).apply {
+                                    data = Uri.parse("package:$packageName")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                this@MainActivity.startActivity(settingsIntent)
+                                result.success(false)
+                            } else {
+                                val apkUri = FileProvider.getUriForFile(
+                                    this@MainActivity,
+                                    "br.com.mrsemlimites.mracessoremoto.fileprovider",
+                                    apkFile
+                                    )
+                                val installIntent =
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(
+                                        apkUri,
+                                        "application/vnd.android.package-archive"
+                                        )
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                this@MainActivity.startActivity(installIntent)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                Log.e(logTag, "install_apk failed", e)
+                                result.success(false)
+                            }
+                        } else {
+                            result.success(false)
+                        }
+                    }
+                                
                 START_ACTION -> {
                     if (call.arguments is String) {
                         startAction(context, call.arguments as String)
