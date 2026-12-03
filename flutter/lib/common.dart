@@ -261,9 +261,25 @@ class MyTheme {
   static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
   static const Color cmIdColor = Color(0xFF21790B);
   static const Color dark = Colors.black87;
-  // MR Acesso Remoto: botões da barra da sessão em dourado (era azul RustDesk).
-  static const Color button = Color(0xFFC9A227);
-  static const Color hoverBorder = Color(0xFF999999);
+  // MR Acesso Remoto — HUD (modelo 2, builds 18/12): botões da barra da
+    // sessão em ciano neon (era dourado). Só o remote_toolbar usa `button`.
+  static const Color button = Color(0xFF00E5FF);
+    static const Color hoverBorder = Color(0xFF999999);
+    // MR Acesso Remoto — HUD futurista (modelo 2, builds 18/12). A águia
+    // continua dourada (imagem); o dourado sai do cromo da interface e o
+    // ciano/violeta assumem. `accent` continua dourado e fica para a marca
+    // (página da chave, botão de atualização, DVR).
+    static const Color hudBg = Color(0xFF050508);
+    static const Color hudPanel = Color(0xFF0C1424);
+    static const Color hudPanel2 = Color(0xFF101B30);
+    static const Color hudCyan = Color(0xFF00E5FF);
+    static const Color hudCyanSoft = Color(0xFF22D3EE);
+    static const Color hudViolet = Color(0xFFA855F7);
+    static const Color hudVioletSoft = Color(0xFF8B5CF6);
+    static const Color hudBorderCyan = Color(0x6622D3EE);
+    static const Color hudBorderViolet = Color(0x66A855F7);
+    static const Color hudMuted = Color(0xFF94A3B8);
+    static const Color hudGreen = Color(0xFF4ADE80);
 
 // ListTile
   static const ListTileThemeData listTileTheme = ListTileThemeData(
@@ -484,8 +500,8 @@ class MyTheme {
     useMaterial3: false,
     brightness: Brightness.dark,
     hoverColor: Color.fromARGB(255, 45, 46, 53),
-    scaffoldBackgroundColor: Color(0xFF18191E),
-    dialogBackgroundColor: Color(0xFF18191E),
+    scaffoldBackgroundColor: MyTheme.hudBg,
+    dialogBackgroundColor: MyTheme.hudPanel,
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
@@ -495,14 +511,14 @@ class MyTheme {
         borderRadius: BorderRadius.circular(18.0),
         side: BorderSide(
           width: 1,
-          color: Color(0xFF24252B),
+          color: MyTheme.hudPanel2,
         ),
       ),
     ),
     scrollbarTheme: scrollbarThemeDark,
     inputDecorationTheme: (isDesktop || isWebDesktop)
         ? InputDecorationTheme(
-            fillColor: Color(0xFF24252B),
+            fillColor: MyTheme.hudPanel2,
             filled: true,
             isDense: true,
             border: OutlineInputBorder(
@@ -518,10 +534,10 @@ class MyTheme {
       labelLarge: TextStyle(
         fontSize: 16.0,
         fontWeight: FontWeight.bold,
-        color: accent80,
+        color: hudCyan,
       ),
     ),
-    cardColor: Color(0xFF24252B),
+    cardColor: MyTheme.hudPanel,
     visualDensity: VisualDensity.adaptivePlatformDensity,
     tabBarTheme: const TabBarTheme(
       labelColor: Colors.white70,
@@ -568,7 +584,7 @@ class MyTheme {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        backgroundColor: Color(0xFF24252B),
+        backgroundColor: MyTheme.hudPanel2,
         side: BorderSide(color: Colors.white12, width: 0.5),
         disabledForegroundColor: Colors.white70,
         foregroundColor: Colors.white70,
@@ -583,11 +599,11 @@ class MyTheme {
     listTileTheme: listTileTheme,
     menuBarTheme: MenuBarThemeData(
         style: MenuStyle(
-            backgroundColor: MaterialStatePropertyAll(Color(0xFF121212)))),
+            backgroundColor: MaterialStatePropertyAll(MyTheme.hudPanel))),
     colorScheme: ColorScheme.dark(
       primary: accent,
       secondary: accent,
-      background: Color(0xFF24252B),
+      background: MyTheme.hudPanel,
     ),
     popupMenuTheme: PopupMenuThemeData(
         shape: RoundedRectangleBorder(
