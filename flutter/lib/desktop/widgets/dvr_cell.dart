@@ -383,6 +383,19 @@ class _DvrCellState extends State<DvrCell> {
 
   Widget _buildBody(BuildContext context) {
     return Obx(() {
+            // A sessão vive no RemotePage: ele tem de estar montado desde que o
+      // quadro está na grade, senão a primeira imagem nunca chega e o estado
+      // nunca sai de "Conectando…". O estado só decide o que fica por cima.
+      if (widget.slot.mounted) {
+        if (_status.value == DvrCellStatus.noProgress) {
+          return _buildStateBody(
+            'Não conectou',
+            actionLabel: 'Tentar de novo',
+            onAction: () => _model.connectClient(_client),
+          );
+        }
+        return _buildRemotePage();
+      }
       switch (_status.value) {
         case DvrCellStatus.connected:
           if (!widget.slot.mounted) return _buildIdleBody();
