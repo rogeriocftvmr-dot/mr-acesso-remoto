@@ -366,7 +366,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                   icon: const Icon(Icons.arrow_forward,
                       color: MyTheme.accent, size: 45),
                   onPressed: onConnect,
-              ),
+              )),
             ],
           ),
         ),
