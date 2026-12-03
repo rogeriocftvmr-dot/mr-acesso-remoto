@@ -598,7 +598,7 @@ class _CmHeaderState extends State<_CmHeader>
       height: 70,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: MyTheme.accent,
+        color: MyTheme.hudCyan,
         borderRadius: BorderRadius.circular(15.0),
       ),
       child: Text(
@@ -633,7 +633,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
       child: Container(
         decoration: BoxDecoration(
           color: enabled
-              ? (canModify ? MyTheme.accent : MyTheme.accent.withOpacity(0.6))
+              ? (canModify ? MyTheme.hudCyan : MyTheme.hudViolet.withOpacity(0.6))
               : Colors.grey[700],
           borderRadius: BorderRadius.circular(10.0),
         ),
@@ -894,7 +894,7 @@ class _CmControlPanel extends StatelessWidget {
             children: [
               Expanded(
                 child: buildButton(context,
-                    color: MyTheme.accent,
+                    color: MyTheme.hudCyan,
                     onClick: null, onTapDown: (details) async {
                   final devicesInfo =
                       await AudioInput.getDevicesInfo(true, true);
@@ -980,7 +980,7 @@ class _CmControlPanel extends StatelessWidget {
             children: [
               Expanded(
                 child: buildButton(context,
-                    color: MyTheme.accent,
+                    color: MyTheme.hudCyan,
                     onClick: () => handleVoiceCall(true),
                     icon: Icon(
                       Icons.call_rounded,
@@ -1020,7 +1020,7 @@ class _CmControlPanel extends StatelessWidget {
           offstage: !showElevation,
           child: buildButton(
             context,
-            color: MyTheme.accent,
+            color: MyTheme.hudCyan,
             onClick: () {
               handleElevate(context);
               windowManager.minimize();
@@ -1060,7 +1060,7 @@ class _CmControlPanel extends StatelessWidget {
       children: [
         Expanded(
             child: buildButton(context,
-                color: MyTheme.accent,
+                color: MyTheme.hudCyan,
                 onClick: handleClose,
                 text: 'Close',
                 textColor: Colors.white)),
@@ -1106,7 +1106,7 @@ class _CmControlPanel extends StatelessWidget {
                   children: [
                     buildButton(
                       context,
-                      color: MyTheme.accent,
+                      color: MyTheme.hudCyan,
                       onClick: () {
                         handleAccept(context);
                         windowManager.minimize();
@@ -1410,7 +1410,7 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
                                               barRadius: Radius.circular(15),
                                               percent: item.finishedSize /
                                                   item.totalSize,
-                                              progressColor: MyTheme.accent,
+                                              progressColor: MyTheme.hudCyan,
                                               backgroundColor:
                                                   Theme.of(context).hoverColor,
                                               lineHeight:
