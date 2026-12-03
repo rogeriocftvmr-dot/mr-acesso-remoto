@@ -176,7 +176,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget _buildTopBar(BuildContext context) {
     return Container(
       decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: MyTheme.accent, width: 1)),
+        border: Border(bottom: BorderSide(color: MyTheme.hudBorderCyan, width: 1)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
@@ -194,7 +194,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           const Text(
             'MR Acesso Remoto',
             style: TextStyle(
-              color: MyTheme.accent,
+              color: MyTheme.hudCyan,
               fontSize: 20,
               fontWeight: FontWeight.bold,
             ),
@@ -212,7 +212,7 @@ _buildStatusPill(context),
           if (bind.mainGetOptionSync(key: 'mr-role') == 'technician')
             _buildDvrButton(context),
           IconButton(
-            icon: const Icon(Icons.settings, color: MyTheme.accent),
+            icon: const Icon(Icons.settings, color: MyTheme.hudCyan),
             tooltip: 'Configurações',
             onPressed: DesktopTabPage.onAddSetting,
           ),
@@ -270,13 +270,13 @@ _buildStatusPill(context),
                 child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                           decoration: BoxDecoration(
-                                      color: MyTheme.accent.withOpacity(0.15),
+                                      color: MyTheme.hudCyan.withOpacity(0.15),
                                       borderRadius: BorderRadius.circular(16),
-                                      border: Border.all(color: MyTheme.accent),
+                                      border: Border.all(color: MyTheme.hudBorderCyan),
                                     ),
                           child: Text(
                                       texto,
-                                      style: const TextStyle(color: MyTheme.accent, fontSize: 13),
+                                      style: const TextStyle(color: MyTheme.hudCyan, fontSize: 13),
                                     ),
                         ),
               );
@@ -307,10 +307,10 @@ _buildStatusPill(context),
                                     }
                                     await rustDeskWinManager.newDvrPanel();
                           },
-                          icon: const Icon(Icons.grid_view, size: 18, color: Colors.white),
-                          label: const Text('Painel DVR', style: TextStyle(color: Colors.white)),
+                          icon: const Icon(Icons.grid_view, size: 18, color: MyTheme.hudBg),
+                          label: const Text('Painel DVR', style: TextStyle(color: MyTheme.hudBg)),
                           style: ElevatedButton.styleFrom(
-                                    backgroundColor: MyTheme.accent,
+                                    backgroundColor: MyTheme.hudCyan,
                                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                   ),
                         );
@@ -352,9 +352,9 @@ _buildStatusPill(context),
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF121212) : Colors.white,
+        color: isDark ? MyTheme.hudPanel : Colors.white,
         borderRadius: const BorderRadius.all(Radius.circular(13)),
-        border: Border.all(color: MyTheme.accent),
+        border: Border.all(color: MyTheme.hudBorderCyan),
       ),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       child: SingleChildScrollView(
@@ -365,7 +365,7 @@ _buildStatusPill(context),
             const Text(
               'Seu Computador',
               style: TextStyle(
-                color: MyTheme.accent,
+                color: MyTheme.hudCyan,
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
               ),
@@ -442,7 +442,7 @@ _buildStatusPill(context),
         children: [
           Container(
             width: 2,
-            decoration: const BoxDecoration(color: MyTheme.accent),
+            decoration: const BoxDecoration(color: MyTheme.hudCyan),
           ).marginOnly(top: 5),
           Expanded(
             child: Padding(
@@ -549,7 +549,7 @@ _buildStatusPill(context),
           Container(
             width: 2,
             height: 52,
-            decoration: BoxDecoration(color: MyTheme.accent),
+            decoration: BoxDecoration(color: MyTheme.hudCyan),
           ),
           Expanded(
             child: Padding(
