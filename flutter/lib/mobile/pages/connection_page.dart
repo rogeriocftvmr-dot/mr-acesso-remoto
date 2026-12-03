@@ -16,6 +16,7 @@ import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
+import '../../update/mr_update.dart';
 import 'home_page.dart';
 
 /// Connection page for connecting to a remote peer.
@@ -117,34 +118,58 @@ class _ConnectionPageState extends State<ConnectionPage> {
     }
   }
 
-  /// UI for software update.
-  /// If _updateUrl] is not empty, shows a button to update the software.
-  Widget _buildUpdateUI(String updateUrl) {
-    return updateUrl.isEmpty
-        ? const SizedBox(height: 0)
-        : InkWell(
-            onTap: () async {
-              final url = 'https://rustdesk.com/download';
-              // https://pub.dev/packages/url_launcher#configuration
-              // https://developer.android.com/training/package-visibility/use-cases#open-urls-custom-tabs
-              //
-              // `await launchUrl(Uri.parse(url))` can also run if skip
-              // 1. The following check
-              // 2. `<action android:name="android.support.customtabs.action.CustomTabsService" />` in AndroidManifest.xml
-              //
-              // But it is better to add the check.
-              await launchUrl(Uri.parse(url));
-            },
-            child: Container(
-                alignment: AlignmentDirectional.center,
-                width: double.infinity,
-                color: Colors.pinkAccent,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(translate('Download new version'),
-                    style: const TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.bold))));
-  }
-
+  /// MR Acesso Remoto: cartão de atualização na tela inicial do celular.
+    /// Se updateUrl não está vazio, há uma build nova — o toque baixa o APK
+    /// e abre o instalador (nada de abrir site externo).
+    Widget _buildUpdateUI(String updateUrl) {
+          return updateUrl.isEmpty
+                    ? const SizedBox(height: 0)
+                    : InkWell(
+                                  onTap: () async {
+                                                  final info = MrUpdateService.latestUpdate.value;
+                                                  if (info != null) {
+                                                                    await MrUpdateService.startAndroidUpdate(context, info);
+                                                  }
+                                  },
+                                  child: Container(
+                                                    alignment: AlignmentDirectional.center,
+                                                    width: double.infinity,
+                                                    color: MyTheme.accent,
+                                                    padding: const EdgeInsets.symmetric(vertical: 12),
+                                                    child: const Text('Atualizar agora — versão nova disponível',
+                                                                                          style: TextStyle(
+                                                                                                                    color: Colors.white, fontWeight: FontWeight.bold))));
+      }
+  
+  /// MR Acesso Remoto: águia grande no topo da tela inicial do celular,
+    /// como destaque (a do AppBar continua pequena, de 28 px).
+    Widget _buildMrHeader() {
+          return Column(
+                  children: [
+                            const SizedBox(height: 12),
+                            ClipRRect(
+                                        borderRadius: BorderRadius.circular(16),
+                                        child: Image.asset(
+                                                      'assets/icon.png',
+                                                      height: 96,
+                                                      width: 96,
+                                                      fit: BoxFit.cover,
+                                                    ),
+                                      ),
+                            const SizedBox(height: 8),
+                            const Text(
+                                        'MR Acesso Remoto',
+                                        style: TextStyle(
+                                                      fontWeight: FontWeight.bold,
+                                                      fontSize: 20,
+                                                      color: MyTheme.accent,
+                                                    ),
+                                      ),
+                            const SizedBox(height: 12),
+                          ],
+                );
+    }
+  
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
@@ -234,7 +259,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           fontFamily: 'WorkSans',
                           fontWeight: FontWeight.bold,
                           fontSize: 30,
-                          color: MyTheme.idColor,
+                          color: MyTheme.accent,
                         ),
                         decoration: InputDecoration(
                           labelText: translate('Remote ID'),
@@ -332,16 +357,15 @@ class _ConnectionPageState extends State<ConnectionPage> {
                             _idController.clear();
                           });
                         },
-                        icon: Icon(Icons.clear, color: MyTheme.darkGray)),
+                        icon: Icon(Icons.clear, color: MyTheme.accent)),
                   )),
               SizedBox(
                 width: 60,
                 height: 60,
                 child: IconButton(
                   icon: const Icon(Icons.arrow_forward,
-                      color: MyTheme.darkGray, size: 45),
+                      color: MyTheme.accent, size: 45),
                   onPressed: onConnect,
-                ),
               ),
             ],
           ),
@@ -349,6 +373,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
       ),
     );
     final child = Column(children: [
+      if (isAndroid) _buildMrHeader(),
       if (isWebDesktop)
         getConnectionPageTitle(context, true)
             .marginOnly(bottom: 10, top: 15, left: 12),
