@@ -134,11 +134,11 @@ class _ConnectionPageState extends State<ConnectionPage> {
                                   child: Container(
                                                     alignment: AlignmentDirectional.center,
                                                     width: double.infinity,
-                                                    color: MyTheme.accent,
+                                                    color: MyTheme.hudCyan,
                                                     padding: const EdgeInsets.symmetric(vertical: 12),
                                                     child: const Text('Atualizar agora — versão nova disponível',
                                                                                           style: TextStyle(
-                                                                                                                    color: Colors.white, fontWeight: FontWeight.bold))));
+                                                                                                                    color: MyTheme.hudBg, fontWeight: FontWeight.bold))));
       }
   
   /// MR Acesso Remoto: águia grande no topo da tela inicial do celular,
@@ -162,7 +162,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                                         style: TextStyle(
                                                       fontWeight: FontWeight.bold,
                                                       fontSize: 20,
-                                                      color: MyTheme.accent,
+                                                      color: MyTheme.hudCyan,
                                                     ),
                                       ),
                             const SizedBox(height: 12),
@@ -181,6 +181,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
           decoration: BoxDecoration(
             color: Theme.of(context).cardColor,
             borderRadius: BorderRadius.all(Radius.circular(13)),
+            border: Border.all(color: MyTheme.hudBorderCyan),
           ),
           child: Row(
             children: <Widget>[
@@ -259,7 +260,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           fontFamily: 'WorkSans',
                           fontWeight: FontWeight.bold,
                           fontSize: 30,
-                          color: MyTheme.accent,
+                          color: MyTheme.hudCyanSoft,
                         ),
                         decoration: InputDecoration(
                           labelText: translate('Remote ID'),
@@ -268,13 +269,13 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           helperStyle: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 16,
-                            color: MyTheme.darkGray,
+                            color: MyTheme.hudMuted,
                           ),
                           labelStyle: const TextStyle(
                             fontWeight: FontWeight.w600,
                             fontSize: 16,
                             letterSpacing: 0.2,
-                            color: MyTheme.darkGray,
+                            color: MyTheme.hudMuted,
                           ),
                         ),
                         inputFormatters: [IDTextInputFormatter()],
@@ -357,14 +358,14 @@ class _ConnectionPageState extends State<ConnectionPage> {
                             _idController.clear();
                           });
                         },
-                        icon: Icon(Icons.clear, color: MyTheme.accent)),
+                        icon: Icon(Icons.clear, color: MyTheme.hudCyan)),
                   )),
               SizedBox(
                 width: 60,
                 height: 60,
                 child: IconButton(
                   icon: const Icon(Icons.arrow_forward,
-                      color: MyTheme.accent, size: 45),
+                      color: MyTheme.hudCyan, size: 45),
                   onPressed: onConnect,
               )),
             ],
