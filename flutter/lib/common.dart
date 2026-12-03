@@ -261,10 +261,11 @@ class MyTheme {
   static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
   static const Color cmIdColor = Color(0xFF21790B);
   static const Color dark = Colors.black87;
-  static const Color button = Color(0xFF2C8CFF);
+  // MR Acesso Remoto: botões da barra da sessão em dourado (era azul RustDesk).
+  static const Color button = Color(0xFFC9A227);
   static const Color hoverBorder = Color(0xFF999999);
 
-  // ListTile
+// ListTile
   static const ListTileThemeData listTileTheme = ListTileThemeData(
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.all(
