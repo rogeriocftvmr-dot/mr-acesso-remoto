@@ -678,7 +678,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   ))
                         ]) +
                   [
-                    IconButton(
+                    // MR Acesso Remoto: águia sempre visível na barra da
+                                        // sessão, do lado dos três pontinhos.
+                                        Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Image.asset(
+                          'assets/icon.png',
+                          width: 28,
+                          height: 28,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                    ),
+                                          IconButton(
                       color: Colors.white,
                       icon: Icon(Icons.more_vert),
                       onPressed: () {
