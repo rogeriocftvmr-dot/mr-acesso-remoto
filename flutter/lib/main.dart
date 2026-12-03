@@ -30,6 +30,7 @@ import 'mobile/pages/home_page.dart'; import 'mobile/pages/role_picker_page.dart
 import 'license/license_page.dart';
 import 'license/mr_license.dart';
 import 'mobile/pages/server_page.dart';
+import 'update/mr_update.dart';
 import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
 
@@ -136,11 +137,14 @@ Future<void> initEnv(String appType) async {
   // for convenience, use global FFI on mobile platform
   // focus on multi-ffi on desktop first
   await initGlobalFFI();
-  // MR Acesso Remoto: servidor fixo (nao configuravel na tela)
+  // MR Acesso Remoto: servidor fixo (nao configuravel na tela).
+  // Pool de relays AUTOMATICO (Modelo A, builds 17/11): o rendezvous
+  // central entrega o relay na rotacao. NAO gravar 'relay-server':
+  // com ele gravado, o cliente ignora a lista do hbbs e o pool nao
+  // distribui nada. Para voltar ao relay fixo um dia, basta gravar
+  // 'relay-server' de novo aqui.
   await bind.mainSetOption(
         key: 'custom-rendezvous-server', value: 'acesso.mrsemlimites.com.br');
-  await bind.mainSetOption(
-        key: 'relay-server', value: 'acesso.mrsemlimites.com.br');
   await bind.mainSetOption(
         key: 'key', value: 'qO+w47M9dOPFJA8S6n2xiQXze5AqnBDqFALFPgjwna0=');
   // MR Acesso Remoto: audio sempre habilitado ao abrir (sem pedir nada ao cliente)
@@ -154,7 +158,8 @@ Future<void> initEnv(String appType) async {
 void runMainApp(bool startService) async {
   // register uni links
   await initEnv(kAppTypeMain);
-  checkUpdate();
+  // MR Acesso Remoto: atualização dentro do app (build 11).
+  MrUpdateService.checkOnStartup();
   // trigger connection status updater
   await bind.mainCheckConnectStatus();
   if (startService) {
@@ -196,7 +201,8 @@ void runMainApp(bool startService) async {
 
 void runMobileApp() async {
   await initEnv(kAppTypeMain);
-  checkUpdate();
+  // MR Acesso Remoto: atualização dentro do app (build 17).
+  MrUpdateService.checkOnStartup();
   if (isAndroid) androidChannelInit();
   if (isAndroid) platformFFI.syncAndroidServiceAppDirConfigPath();
   draggablePositions.load();
@@ -478,10 +484,26 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     };
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateOrientation());
+    // MR Acesso Remoto: diálogo de atualização quando houver build nova.
+    MrUpdateService.latestUpdate.addListener(_maybeShowUpdateDialog);
+// MR Acesso Remoto: mostra o diálogo de atualização uma vez por abertura,
+    // quando o serviço já achou uma build nova (e ela não foi dispensada).
+    void _maybeShowUpdateDialog() {
+      if (!mounted) return;
+      if (MrUpdateService.dialogShownThisSession) return;
+      final info = MrUpdateService.latestUpdate.value;
+      if (info == null) return;
+      if (MrUpdateService.dismissedForBuild(info.build)) return;
+      final context = globalKey.currentContext;
+      if (context == null) return;
+      MrUpdateService.dialogShownThisSession = true;
+      MrUpdateService.showUpdateDialog(context, info);
+    }
   }
 
   @override
   void dispose() {
+    MrUpdateService.latestUpdate.removeListener(_maybeShowUpdateDialog);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
