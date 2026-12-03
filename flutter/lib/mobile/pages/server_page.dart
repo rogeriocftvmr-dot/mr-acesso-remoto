@@ -711,6 +711,7 @@ class PermissionRow extends StatelessWidget {
         contentPadding: EdgeInsets.all(0),
         title: Text(name),
         value: isOk,
+      activeColor: MyTheme.hudCyan,
         onChanged: enabled
             ? (bool value) {
                 onPressed();
@@ -931,7 +932,7 @@ class ClientInfo extends StatelessWidget {
 
   Widget _buildAvatar(BuildContext context) {
     final fallback = CircleAvatar(
-      backgroundColor: MyTheme.accent,
+      backgroundColor: MyTheme.hudCyan,
       child: Text(client.name.isNotEmpty ? client.name[0] : '?'),
     );
     return buildAvatarWidget(
