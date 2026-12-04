@@ -375,13 +375,13 @@ class MainActivity : FlutterActivity() {
                                 }
                                 this@MainActivity.startActivity(installIntent)
                                 result.success(true)
-                            } catch (e: Exception) {
-                                Log.e(logTag, "install_apk failed", e)
-                                result.success(false)
                             }
-                        } else {
+                        } catch (e: Exception) {
+                            Log.e(logTag, "install_apk failed", e)
                             result.success(false)
                         }
+                    } else {
+                        result.success(false)
                     }
                 }
                                 
