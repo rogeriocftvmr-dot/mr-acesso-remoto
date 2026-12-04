@@ -383,6 +383,7 @@ class MainActivity : FlutterActivity() {
                             result.success(false)
                         }
                     }
+                }
                                 
                 START_ACTION -> {
                     if (call.arguments is String) {
