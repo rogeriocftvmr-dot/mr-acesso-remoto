@@ -29,7 +29,7 @@ class LicenseResult {
 
 class LicenseService {
   static const String endpoint =
-      'https://mrsemlimites.lovable.app/api/public/validar-licenca';
+      'https://aurora-licencas.vercel.app/api/public/validar-licenca';
 
   static const String _keyOption = 'mr-license-key';
   static const String _expiryOption = 'mr-license-expira-em';
