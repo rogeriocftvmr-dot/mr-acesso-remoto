@@ -199,7 +199,7 @@ jobs:
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so \
              ./flutter/android/app/src/main/jniLibs/x86_64/
           pushd flutter
-          flutter build apk --release --target-platform android-arm,android-arm64,android-x64 --build-name=0.1.0 --build-number=18
+          flutter build apk --release --target-platform android-arm,android-arm64,android-x64 --build-name=0.1.0 --build-number=19
           popd
           mkdir -p out-apk
           mv flutter/build/app/outputs/flutter-apk/app-release.apk \
