@@ -318,7 +318,9 @@ class MainActivity : FlutterActivity() {
                     } ?: let {
                         result.success(false)
                     }
-                    "start_session_keepalive" -> {
+                    
+                }
+                "start_session_keepalive" -> {
                         val peerId = (call.arguments as? Map<*, *>)?.get("peerId") as? String ?: ""
                         val intent = Intent(activity, OutgoingSessionService::class.java)
                         .putExtra(OutgoingSessionService.EXTRA_PEER_ID, peerId)
@@ -333,7 +335,7 @@ class MainActivity : FlutterActivity() {
                         activity.stopService(Intent(activity, OutgoingSessionService::class.java))
                         result.success(true)
                     }
-                }
+                
                 "check_permission" -> {
                     if (call.arguments is String) {
                         result.success(XXPermissions.isGranted(context, call.arguments as String))
