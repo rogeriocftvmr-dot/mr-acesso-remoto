@@ -318,6 +318,21 @@ class MainActivity : FlutterActivity() {
                     } ?: let {
                         result.success(false)
                     }
+                    "start_session_keepalive" -> {
+                        val peerId = (call.arguments as? Map<*, *>)?.get("peerId") as? String ?: ""
+                        val intent = Intent(activity, OutgoingSessionService::class.java)
+                        .putExtra(OutgoingSessionService.EXTRA_PEER_ID, peerId)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            activity.startForegroundService(intent)
+                        } else {
+                            activity.startService(intent)
+                        }
+                        result.success(true)
+                    }
+                    "stop_session_keepalive" -> {
+                        activity.stopService(Intent(activity, OutgoingSessionService::class.java))
+                        result.success(true)
+                    }
                 }
                 "check_permission" -> {
                     if (call.arguments is String) {
