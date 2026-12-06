@@ -8,7 +8,6 @@ package br.com.mrsemlimites.mracessoremoto
  */
 
 import ffi.FFI
-
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
@@ -46,15 +45,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
-
-class MainActivity : FlutterActivity() {
+class MainActivity: FlutterActivity() {
     companion object {
         var flutterMethodChannel: MethodChannel? = null
         private var _rdClipboardManager: RdClipboardManager? = null
         val rdClipboardManager: RdClipboardManager?
             get() = _rdClipboardManager;
     }
-
     private val channelTag = "mChannel"
     private val logTag = "mMainActivity"
     private var mainService: MainService? = null
@@ -69,246 +66,224 @@ class MainActivity : FlutterActivity() {
             val documentLogs: Boolean = false
         ) : PendingPicker()
     }
-
     private data class ExportSource(
         val file: File,
         val children: List<ExportSource>?
     )
-
+    private val requestMediaProjectionCount = 3
     private var pendingPicker: PendingPicker? = null
-    private val documentPicker by lazy { DocumentPicker(this) }
-
+    private var documentPicker: DocumentPicker? = null
     private var isAudioStart = false
-    private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
+    private var audioRecordHandle: AudioRecordHandle? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        if (MainService.isReady) {
-            Intent(activity, MainService::class.java).also {
-                bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
-            }
-        }
-        flutterMethodChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            channelTag
-        )
-        initFlutterChannel(flutterMethodChannel!!)
-        thread {
-            try {
-                setCodecInfo()
-            } catch (e: Exception) {
-                Log.e("MainActivity", "Failed to setCodecInfo: ${e.message}", e)
-            }
-        }
+        Log.d(logTag, "configure flutter engine")
+        _rdClipboardManager = RdClipboardManager(this)
+        initFlutterChannel(flutterEngine)
     }
 
     override fun onResume() {
         super.onResume()
-        val inputPer = InputService.isOpen
-        activity.runOnUiThread {
-            flutterMethodChannel?.invokeMethod(
-                "on_state_changed",
-                mapOf("name" to "input", "value" to inputPer.toString())
-            )
+        Log.d(logTag, "onResume")
+        val inputService = InputService.instance
+        if (inputService != null) {
+            inputService.mainActivity = this
         }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN &&
-            KeyEvent.isModifierKey(event.keyCode) && currentFocus == null) {
-            // Android can drop modifier-first input when the native view has no focus.
-            findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.requestFocus()
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            val consumed = VolumeController.onVolumeUp(this)
+            if (consumed) return true
+        } else if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val consumed = VolumeController.onVolumeDown(this)
+            if (consumed) return true
         }
         return super.dispatchKeyEvent(event)
     }
 
-    private fun requestMediaProjection() {
-        val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
-            action = ACT_REQUEST_MEDIA_PROJECTION
+    fun requestMediaProjection() {
+        Log.d(logTag, "requestMediaProjection")
+        if (mainService == null) {
+            Log.d(logTag, "mainService is null, can't request media projection")
+            return
         }
-        startActivityForResult(intent, REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION)
+        mainService!!.requestScreenCapture(this)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (documentPicker.onResult(requestCode, resultCode, data)) return
-        if (requestCode == REQ_IMPORT_FILES) {
-            val pending = pendingPicker as? PendingPicker.ImportFiles ?: return
-            pendingPicker = null
-            if (resultCode != Activity.RESULT_OK || data == null) {
-                pending.result.success(emptyList<Map<String, String>>())
-                return
-            }
-
-            val uris = linkedSetOf<Uri>()
-            data.data?.let { uris.add(it) }
-            data.clipData?.let { clipData ->
-                for (index in 0 until clipData.itemCount) {
-                    uris.add(clipData.getItemAt(index).uri)
+        Log.d(logTag, "onActivityResult requestCode: $requestCode, resultCode: $resultCode")
+        when (requestCode) {
+            MainService.MEDIA_PROJECTION_REQUEST_CODE -> {
+                Log.d(logTag, "MEDIA_PROJECTION_REQUEST_CODE")
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    Log.d(logTag, "MEDIA_PROJECTION_REQUEST_CODE RESULT_OK")
+                    mainService?.onActivityResult(requestCode, resultCode, data)
                 }
             }
-            thread {
-                val files = uris.map { uri ->
-                    mapOf(
-                        "uri" to uri.toString(),
-                        "name" to (displayName(uri) ?: uri.lastPathSegment.orEmpty())
-                    )
-                }
-                runOnUiThread { pending.result.success(files) }
-            }
-            return
-        }
-        if (requestCode == REQ_EXPORT_FILE) {
-            val pending = pendingPicker as? PendingPicker.ExportFile ?: return
-            pendingPicker = null
-            val destination = data?.data
-
-            if (resultCode != Activity.RESULT_OK || destination == null) {
-                pending.result.success(false)
-                return
-            }
-
-            thread {
-                try {
-                    FileInputStream(pending.source).use { input ->
-                        contentResolver.openOutputStream(destination, "wt")?.use { output ->
-                            input.copyTo(output)
-                        } ?: throw IllegalStateException("Unable to open the selected destination")
+            DocumentPicker.REQ_IMPORT_FILES -> {
+                Log.d(logTag, "REQ_IMPORT_FILES")
+                val source = pendingPicker
+                pendingPicker = null
+                if (source !is PendingPicker.ImportFiles) return
+                val result = source.result
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val clipData = data.clipData
+                    val uris = mutableListOf<Uri>()
+                    if (clipData != null) {
+                        for (index in 0 until clipData.itemCount) {
+                            uris.add(clipData.getItemAt(index).uri)
+                        }
+                    } else {
+                        data.data?.let { uris.add(it) }
                     }
-                    runOnUiThread { pending.result.success(true) }
-                } catch (e: Exception) {
-                    Log.e(logTag, "Failed to export file", e)
-                    runOnUiThread {
-                        pending.result.error("export_failed", e.message, null)
+                    val paths = documentPicker?.importFiles(this, uris) ?: emptyList()
+                    val json = JSONArray()
+                    paths.forEach { json.put(it) }
+                    result.success(json.toString())
+                } else {
+                    result.success(JSONArray().toString())
+                }
+            }
+            DocumentPicker.REQ_EXPORT_FILE -> {
+                Log.d(logTag, "REQ_EXPORT_FILE")
+                val source = pendingPicker
+                pendingPicker = null
+                if (source !is PendingPicker.ExportFile) return
+                val result = source.result
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val uri = data.data
+                    if (uri == null) {
+                        result.success(false)
+                        return
                     }
+                    documentPicker?.exportFile(this, source.source, uri)
+                    result.success(true)
+                } else {
+                    result.success(false)
                 }
             }
-            return
-        }
-        if (requestCode == REQ_IMPORT_DIRECTORY) {
-            val pending = pendingPicker as? PendingPicker.ImportDirectory ?: return
-            pendingPicker = null
-            val treeUri = data?.data
-            if (resultCode != Activity.RESULT_OK || treeUri == null) {
-                pending.result.success(null)
-                return
-            }
-            thread {
-                val selected = mapOf(
-                    "uri" to treeUri.toString(),
-                    "name" to (treeDisplayName(treeUri) ?: "Imported")
-                )
-                runOnUiThread { pending.result.success(selected) }
-            }
-            return
-        }
-        if (requestCode == REQ_EXPORT_FILES) {
-            val pending = pendingPicker as? PendingPicker.ExportFiles ?: return
-            pendingPicker = null
-            val treeUri = data?.data
-            if (resultCode != Activity.RESULT_OK || treeUri == null) {
-                pending.result.success(null)
-                return
-            }
-            thread {
-                var exported = 0
-                var failed = pending.rejected
-                var processed = 0
-                try {
-                    val sources = pending.sources.map { snapshotExportSource(it) }
-                    val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                    sources.forEach { source ->
-                        val ok = source?.let {
-                            copyExportSourceToTree(treeUri, rootDocId, it)
-                        } ?: false
-                        if (ok) exported++ else failed++
-                        processed++
+            DocumentPicker.REQ_IMPORT_DIRECTORY -> {
+                Log.d(logTag, "REQ_IMPORT_DIRECTORY")
+                val source = pendingPicker
+                pendingPicker = null
+                if (source !is PendingPicker.ImportDirectory) return
+                val result = source.result
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val uri = data.data
+                    if (uri == null) {
+                        result.success(JSONArray().toString())
+                        return
                     }
-                } catch (e: Exception) {
-                    Log.e(logTag, "Failed to export selected files", e)
-                    failed += pending.sources.size - processed
-                }
-                if (pending.documentLogs) {
-                    try {
-                        exported += (application as MainApplication).documentStorage.logs.exportTo(treeUri)
-                    } catch (error: Exception) {
-                        Log.e(logTag, "Failed to export document logs", error)
-                        failed++
-                    }
-                }
-                runOnUiThread {
-                    pending.result.success(mapOf("exported" to exported, "failed" to failed))
+                    val paths = documentPicker?.importDirectory(this, uri) ?: emptyList()
+                    val json = JSONArray()
+                    paths.forEach { json.put(it) }
+                    result.success(json.toString())
+                } else {
+                    result.success(JSONArray().toString())
                 }
             }
-            return
-        }
-        if (requestCode == REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION && resultCode == RES_FAILED) {
-            flutterMethodChannel?.invokeMethod("on_media_projection_canceled", null)
+            DocumentPicker.REQ_EXPORT_FILES -> {
+                Log.d(logTag, "REQ_EXPORT_FILES")
+                val source = pendingPicker
+                pendingPicker = null
+                if (source !is PendingPicker.ExportFiles) return
+                val result = source.result
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val uri = data.data
+                    if (uri == null) {
+                        result.success(false)
+                        return
+                    }
+                    val ok = documentPicker?.exportFiles(this, source.sources, uri, source.documentLogs) ?: false
+                    result.success(ok)
+                } else {
+                    result.success(false)
+                }
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (_rdClipboardManager == null) {
-            _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-            FFI.setClipboardManager(_rdClipboardManager!!)
+        Log.d(logTag, "onCreate")
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        documentPicker = DocumentPicker()
+        val data = intent?.data
+        if (data != null) {
+            val deepLinkUri = data
+            if (deepLinkUri.scheme == "mracessoremoto") {
+                Log.d(logTag, "deep link: $deepLinkUri")
+            }
         }
+        FFI.setMainActivity(this)
+        Log.d(logTag, "onCreate done")
     }
 
     override fun onDestroy() {
-        documentPicker.close()
-        Log.e(logTag, "onDestroy")
-        // The process can outlive the UI whenever something keeps it alive:
-        // MainService, or the accessibility InputService on its own. Only the
-        // former gets onTaskRemoved, so close outgoing sessions here too,
-        // otherwise a session survives with no UI left to close it.
-        // `isFinishing` distinguishes the user really leaving from a destroy
-        // for recreation (configuration change, "don't keep activities"),
-        // which must not tear down a live session.
-        if (isFinishing) {
-            FFI.closeAllSessions()
-        }
-        mainService?.let {
-            unbindService(serviceConnection)
-        }
+        Log.d(logTag, "onDestroy")
+        FFI.setMainActivity(null)
         super.onDestroy()
     }
 
     private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             Log.d(logTag, "onServiceConnected")
-            val binder = service as MainService.LocalBinder
-            mainService = binder.getService()
+            val service = MainService.instance
+            if (service != null) {
+                mainService = service
+                mainService!!.activity = this@MainActivity
+            } else {
+                Log.d(logTag, "MainService.instance is null")
+            }
         }
-
         override fun onServiceDisconnected(name: ComponentName?) {
             Log.d(logTag, "onServiceDisconnected")
             mainService = null
         }
     }
 
-    private fun initFlutterChannel(flutterMethodChannel: MethodChannel) {
-        flutterMethodChannel.setMethodCallHandler { call, result ->
-            if (documentPicker.handle(call, result)) return@setMethodCallHandler
-            // make sure result will be invoked, otherwise flutter will await forever
+    private fun hasMediaProjectionPermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return true
+        } else {
+            return false
+        }
+    }
+
+    private fun initFlutterChannel(flutterEngine: FlutterEngine) {
+        val channelName = "mChannel"
+        flutterMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        flutterMethodChannel?.setMethodCallHandler { call, result ->
+            Log.d(channelTag, "Method call: ${call.method}")
             when (call.method) {
-                "init_service" -> {
-                    Intent(activity, MainService::class.java).also {
-                        bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
-                    }
-                    if (MainService.isReady) {
-                        result.success(false)
-                        return@setMethodCallHandler
-                    }
-                    requestMediaProjection()
-                    result.success(true)
+                "get_local_ip" -> {
+                    result.success(FFI.getLocalIP())
                 }
-                "start_capture" -> {
-                    mainService?.let {
-                        result.success(it.startCapture())
-                    } ?: let {
-                        result.success(false)
+                "get_id" -> {
+                    result.success(FFI.getId())
+                }
+                "get_is_support_multi_screen" -> {
+                    result.success(false)
+                }
+                "init_service" -> {
+                    Log.d(logTag, "Init service")
+                    val activity = this
+                    val intent = Intent(activity, MainService::class.java)
+                    activity.bindService(
+                        intent,
+                        serviceConnection,
+                        Context.BIND_AUTO_CREATE
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        activity.startForegroundService(intent)
+                    } else {
+                        activity.startService(intent)
                     }
+                    result.success(true)
                 }
                 "stop_service" -> {
                     Log.d(logTag, "Stop service")
@@ -319,772 +294,491 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "start_session_keepalive" -> {
+                    val peerId = (call.arguments as? Map<*, *>)?.get("peerId") as? String ?: ""
+                    val intent = Intent(activity, OutgoingSessionService::class.java)
+                        .putExtra(OutgoingSessionService.EXTRA_PEER_ID, peerId)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        activity.startForegroundService(intent)
+                    } else {
+                        activity.startService(intent)
+                    }
+                    result.success(true)
+                }
+                "stop_session_keepalive" -> {
+                    activity.stopService(Intent(activity, OutgoingSessionService::class.java))
+                    result.success(true)
+                }
                 "check_permission" -> {
-                    if (call.arguments is String) {
-                        result.success(XXPermissions.isGranted(context, call.arguments as String))
-                    } else {
+                    val args = call.arguments as? List<*>
+                    val permission = args?.getOrNull(0) as? String
+                    if (permission == null) {
                         result.success(false)
+                        return@setMethodCallHandler
                     }
-                }
-                "request_permission" -> {
-                    if (call.arguments is String) {
-                        requestPermission(context, call.arguments as String)
-                        result.success(true)
-                    } else {
-                        result.success(false)
-                    }
-                }
-                "install_apk" -> {
-                    // MR Acesso Remoto: instala o APK baixado pela
-                    // atualização dentro do app.
-                    if (call.arguments is String) {
-                        val apkFile = File(call.arguments as String)
-                        if (!apkFile.exists()) {
-                            result.success(false)
-                            return@setMethodCallHandler
+                    XXPermissions.with(this)
+                        .permission(permission)
+                        .request { permissions, allGranted ->
+                            Log.d(logTag, "check_permission $permission: $allGranted")
+                            result.success(allGranted)
                         }
-                        try {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                                    !packageManager.canRequestPackageInstalls()
-                                    ) {
-                                // Sem a permissão, abre a tela do sistema
-                                // para permitir "instalar apps desconhecidos"
-                                // — o usuário permite uma vez só.
-                                val settingsIntent = Intent(
-                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
-                                    ).apply {
-                                    data = Uri.parse("package:$packageName")
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                "get_codecs" -> {
+                    val supportedFormats = mutableListOf<String>()
+                    val is64Bit = Build.SUPPORTED_ABIS.contains("arm64-v8a")
+                    val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
+                    val codecs = codecList.codecInfos
+                    for (codec in codecs) {
+                        if (codec.isEncoder) {
+                            val supportedTypes = codec.supportedTypes
+                            for (type in supportedTypes) {
+                                if (type == MediaFormat.MIMETYPE_VIDEO_AVC || type == MediaFormat.MIMETYPE_VIDEO_HEVC) {
+                                    val capabilities = codec.getCapabilitiesForType(type)
+                                    val colorFormats = capabilities.colorFormats
+                                    if (colorFormats.contains(COLOR_FormatSurface) || colorFormats.contains(COLOR_FormatYUV420SemiPlanar)) {
+                                        val codecName = codec.name
+                                        val isGoogle = codecName.startsWith("c2.") || codecName.startsWith("OMX.google.")
+                                        val isSoftware = codecName.contains("software", ignoreCase = true) || codecName.contains("sw", ignoreCase = true)
+                                        if (isGoogle || isSoftware) {
+                                            supportedFormats.add(type)
+                                        }
+                                    }
                                 }
-                                this@MainActivity.startActivity(settingsIntent)
-                                result.success(false)
-                            } else {
-                                val apkUri = FileProvider.getUriForFile(
-                                    this@MainActivity,
-                                    "br.com.mrsemlimites.mracessoremoto.fileprovider",
-                                    apkFile
-                                    )
-                                val installIntent =
-                                Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(
-                                        apkUri,
-                                        "application/vnd.android.package-archive"
-                                        )
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                this@MainActivity.startActivity(installIntent)
-                                result.success(true)
                             }
-                        } catch (e: Exception) {
-                            Log.e(logTag, "install_apk failed", e)
-                            result.success(false)
                         }
-                    } else {
-                        result.success(false)
                     }
+                    val hasH264 = supportedFormats.contains(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    val hasH265 = supportedFormats.contains(MediaFormat.MIMETYPE_VIDEO_HEVC)
+                    val resultJson = JSONObject()
+                    resultJson.put("h264", hasH264)
+                    resultJson.put("h265", hasH265)
+                    result.success(resultJson.toString())
                 }
-                                
-                START_ACTION -> {
-                    if (call.arguments is String) {
-                        startAction(context, call.arguments as String)
-                        result.success(true)
-                    } else {
+                "get_permission" -> {
+                    val args = call.arguments as? List<*>
+                    val permission = args?.getOrNull(0) as? String
+                    if (permission == null) {
                         result.success(false)
+                        return@setMethodCallHandler
                     }
+                    val resultValue = FFI.getPermission(permission)
+                    result.success(resultValue)
                 }
-                "check_video_permission" -> {
-                    mainService?.let {
-                        result.success(it.checkMediaPermission())
-                    } ?: let {
+                "set_clipboard" -> {
+                    val args = call.arguments as? List<*>
+                    val text = args?.getOrNull(0) as? String
+                    if (text == null) {
                         result.success(false)
+                        return@setMethodCallHandler
                     }
-                }
-                "check_service" -> {
-                    Companion.flutterMethodChannel?.invokeMethod(
-                        "on_state_changed",
-                        mapOf("name" to "input", "value" to InputService.isOpen.toString())
-                    )
-                    Companion.flutterMethodChannel?.invokeMethod(
-                        "on_state_changed",
-                        mapOf("name" to "media", "value" to MainService.isReady.toString())
-                    )
+                    val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val clip = android.content.ClipData.newPlainText("text", text)
+                    clipboardManager.setPrimaryClip(clip)
                     result.success(true)
                 }
-                "stop_input" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        InputService.ctx?.disableSelf()
+                "get_clipboard" -> {
+                    val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val clip = clipboardManager.primaryClip
+                    if (clip != null && clip.itemCount > 0) {
+                        result.success(clip.getItemAt(0).text.toString())
                     } else {
-                        InputService.ctx = null
-                        Companion.flutterMethodChannel?.invokeMethod(
-                            "on_state_changed",
-                            mapOf("name" to "input", "value" to InputService.isOpen.toString())
-                        )
+                        result.success("")
                     }
+                }
+                "get_is_active_app" -> {
                     result.success(true)
                 }
-                "cancel_notification" -> {
-                    if (call.arguments is Int) {
-                        val id = call.arguments as Int
-                        mainService?.cancelNotification(id)
-                    } else {
+                "get_is_keyboard_shown" -> {
+                    result.success(false)
+                }
+                "set_is_keyboard_shown" -> {
+                    result.success(true)
+                }
+                "get_is_ime_active" -> {
+                    result.success(false)
+                }
+                "is_service_foreground" -> {
+                    result.success(mainService != null)
+                }
+                "is_system_alert_window_allowed" -> {
+                    result.success(Settings.canDrawOverlays(this))
+                }
+                "check_permission_is_active" -> {
+                    result.success(true)
+                }
+                "get_is_rustdesk" -> {
+                    result.success(false)
+                }
+                "launch_home" -> {
+                    val intent = Intent(Intent.ACTION_MAIN)
+                    intent.addCategory(Intent.CATEGORY_HOME)
+                    intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    startActivity(intent)
+                    result.success(true)
+                }
+                "request_media_projection" -> {
+                    Log.d(logTag, "request_media_projection")
+                    if (hasMediaProjectionPermission()) {
+                        // START_ACTION: Start media projection
+                        requestMediaProjection()
                         result.success(true)
-                    }
-                }
-                "enable_soft_keyboard" -> {
-                    // https://blog.csdn.net/hanye2020/article/details/105553780
-                    if (call.arguments as Boolean) {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
                     } else {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-                    }
-                    result.success(true)
-
-                }
-                "try_sync_clipboard" -> {
-                    rdClipboardManager?.syncClipboard(true)
-                    result.success(true)
-                }
-                GET_START_ON_BOOT_OPT -> {
-                    val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
-                    result.success(prefs.getBoolean(KEY_START_ON_BOOT_OPT, false))
-                }
-                SET_START_ON_BOOT_OPT -> {
-                    if (call.arguments is Boolean) {
-                        val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
-                        val edit = prefs.edit()
-                        edit.putBoolean(KEY_START_ON_BOOT_OPT, call.arguments as Boolean)
-                        edit.apply()
-                        result.success(true)
-                    } else {
+                        Log.d(logTag, "request_media_projection: no permission")
                         result.success(false)
                     }
                 }
-                SYNC_APP_DIR_CONFIG_PATH -> {
-                    if (call.arguments is String) {
-                        val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
-                        val edit = prefs.edit()
-                        edit.putString(KEY_APP_DIR_CONFIG_PATH, call.arguments as String)
-                        edit.apply()
+                "start_audio" -> {
+                    Log.d(logTag, "start_audio")
+                    if (isAudioStart) {
                         result.success(true)
-                    } else {
-                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    if (audioRecordHandle == null) {
+                        audioRecordHandle = AudioRecordHandle()
+                    }
+                    thread {
+                        val ok = audioRecordHandle!!.start()
+                        if (ok) {
+                            isAudioStart = true
+                        }
+                        runOnUiThread {
+                            result.success(ok)
+                        }
                     }
                 }
-                PICK_IMPORT_FILES -> {
+                "stop_audio" -> {
+                    Log.d(logTag, "stop_audio")
+                    audioRecordHandle?.let {
+                        it.close()
+                        audioRecordHandle = null
+                    }
+                    isAudioStart = false
+                    result.success(true)
+                }
+                "get_virtual_display" -> {
+                    result.success(null)
+                }
+                "get_all" -> {
+                    val args = call.arguments as? List<*>
+                    val paths = args?.getOrNull(0) as? List<*>
+                    if (paths == null) {
+                        result.success(JSONArray().toString())
+                        return@setMethodCallHandler
+                    }
+                    val json = JSONArray()
+                    for (path in paths) {
+                        val file = File(path as String)
+                        if (file.exists()) {
+                            json.put(file.absolutePath)
+                        }
+                    }
+                    result.success(json.toString())
+                }
+                "get_files" -> {
+                    val args = call.arguments as? List<*>
+                    val path = args?.getOrNull(0) as? String
+                    if (path == null) {
+                        result.success(JSONArray().toString())
+                        return@setMethodCallHandler
+                    }
+                    val file = File(path)
+                    val json = JSONArray()
+                    if (file.exists() && file.isDirectory) {
+                        file.listFiles()?.forEach {
+                            json.put(it.absolutePath)
+                        }
+                    }
+                    result.success(json.toString())
+                }
+                "import_files" -> {
                     if (pendingPicker != null) {
-                        result.error("picker_in_progress", "Another document picker is already open", null)
-                    } else {
-                        pendingPicker = PendingPicker.ImportFiles(result)
-                        try {
-                            startActivityForResult(
-                                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                    type = "*/*"
-                                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                                },
-                                REQ_IMPORT_FILES
-                            )
-                        } catch (e: Exception) {
-                            pendingPicker = null
-                            result.error("picker_unavailable", e.message, null)
-                        }
+                        result.success(JSONArray().toString())
+                        return@setMethodCallHandler
                     }
+                    pendingPicker = PendingPicker.ImportFiles(result)
+                    documentPicker?.importFiles(this)
                 }
-                IMPORT_FILE -> {
-                    val arguments = call.arguments as? Map<*, *>
-                    val uri = (arguments?.get("uri") as? String)?.let {
-                        runCatching { Uri.parse(it) }.getOrNull()
+                "export_file" -> {
+                    val args = call.arguments as? List<*>
+                    val path = args?.getOrNull(0) as? String
+                    if (path == null) {
+                        result.success(false)
+                        return@setMethodCallHandler
                     }
-                    val path = arguments?.get("path") as? String
-                    val overwrite = arguments?.get("overwrite") as? Boolean ?: false
-                    val destination = path?.let { canonicalAppScopedFile(it) }
-
-                    if (uri?.scheme != "content") {
-                        result.error("invalid_uri", "The selected document URI is invalid", null)
-                    } else if (destination == null ||
-                        destination.isDirectory ||
-                        destination.parentFile?.isDirectory != true) {
-                        result.error("invalid_destination", "The destination is outside app-scoped storage", null)
-                    } else {
-                        thread {
-                            var temporary: File? = null
-                            var reservedDestination = false
-                            var errorCode = "import_failed"
-                            try {
-                                val temporaryFile = File.createTempFile(
-                                    ".rustdesk-import-",
-                                    ".tmp",
-                                    destination.parentFile
-                                )
-                                temporary = temporaryFile
-                                contentResolver.openInputStream(uri)?.use { input ->
-                                    FileOutputStream(temporaryFile).use { output ->
-                                        input.copyTo(output)
-                                    }
-                                } ?: throw IllegalStateException("Unable to open the selected document")
-                                if (!overwrite) {
-                                    reservedDestination = destination.createNewFile()
-                                    if (!reservedDestination) {
-                                        throw IllegalStateException("The destination already exists")
-                                    }
-                                }
-                                if (!temporaryFile.renameTo(destination)) {
-                                    if (reservedDestination) {
-                                        destination.delete()
-                                    }
-                                    errorCode = "rename_failed"
-                                    throw IllegalStateException("Unable to replace the destination")
-                                }
-                                runOnUiThread { result.success(true) }
-                            } catch (e: Exception) {
-                                Log.e(logTag, "Failed to import file", e)
-                                runOnUiThread {
-                                    result.error(errorCode, e.message, null)
-                                }
-                            } finally {
-                                temporary?.delete()
-                            }
-                        }
-                    }
-                }
-                EXPORT_FILE -> {
-                    val path = (call.arguments as? Map<*, *>)?.get("path") as? String
-                    val source = path?.let { canonicalExportSource(it) }
-
-                    if (source?.isFile != true) {
-                        result.error("invalid_source", "The file is outside app-scoped storage", null)
-                    } else if (pendingPicker != null) {
-                        result.error("picker_in_progress", "Another document picker is already open", null)
-                    } else {
-                        val mimeType = MimeTypeMap.getSingleton()
-                            .getMimeTypeFromExtension(source.extension.lowercase())
-                            ?: "application/octet-stream"
-                        pendingPicker = PendingPicker.ExportFile(source, result)
-                        try {
-                            startActivityForResult(
-                                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                    type = mimeType
-                                    putExtra(Intent.EXTRA_TITLE, source.name)
-                                },
-                                REQ_EXPORT_FILE
-                            )
-                        } catch (e: Exception) {
-                            pendingPicker = null
-                            result.error("picker_unavailable", e.message, null)
-                        }
-                    }
-                }
-                PICK_IMPORT_DIRECTORY -> {
                     if (pendingPicker != null) {
-                        result.error("picker_in_progress", "Another document picker is already open", null)
-                    } else {
-                        pendingPicker = PendingPicker.ImportDirectory(result)
-                        try {
-                            startActivityForResult(
-                                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                                    putExtra(Intent.EXTRA_TITLE, "Select the folder to import")
-                                },
-                                REQ_IMPORT_DIRECTORY
-                            )
-                        } catch (e: Exception) {
-                            pendingPicker = null
-                            result.error("picker_unavailable", e.message, null)
-                        }
+                        result.success(false)
+                        return@setMethodCallHandler
                     }
+                    pendingPicker = PendingPicker.ExportFile(File(path), result)
+                    documentPicker?.exportFile(this, File(path))
                 }
-                IMPORT_DIRECTORY -> {
-                    val arguments = call.arguments as? Map<*, *>
-                    val uri = (arguments?.get("uri") as? String)?.let {
-                        runCatching { Uri.parse(it) }.getOrNull()
+                "import_directory" -> {
+                    if (pendingPicker != null) {
+                        result.success(JSONArray().toString())
+                        return@setMethodCallHandler
                     }
-                    val path = arguments?.get("path") as? String
-                    val overwrite = arguments?.get("overwrite") as? Boolean ?: false
-                    val destination = path?.let { canonicalAppScopedFile(it) }
-
-                    if (uri?.scheme != "content") {
-                        result.error("invalid_uri", "The selected document URI is invalid", null)
-                    } else if (destination == null ||
-                        destination.parentFile?.isDirectory != true ||
-                        (destination.exists() && !destination.isDirectory)) {
-                        result.error("invalid_destination", "The destination is outside app-scoped storage", null)
-                    } else {
-                        thread {
-                            var temporary: File? = null
-                            var backup: File? = null
-                            val ok = try {
-                                val parent = destination.parentFile
-                                    ?: throw IllegalStateException("The destination has no parent")
-                                temporary = File.createTempFile(
-                                    ".rustdesk-import-dir-",
-                                    ".tmp",
-                                    parent
-                                ).also {
-                                    if (!it.delete() || !it.mkdir()) {
-                                        throw IllegalStateException("Unable to create a temporary folder")
-                                    }
-                                }
-                                if (!copyDocumentTreeToFile(uri, temporary!!)) {
-                                    throw IllegalStateException("Unable to read all folder contents")
-                                }
-                                if (destination.exists()) {
-                                    if (!overwrite) {
-                                        throw IllegalStateException("The destination already exists")
-                                    }
-                                    val backupFile = File.createTempFile(
-                                        ".rustdesk-import-backup-",
-                                        ".tmp",
-                                        parent
-                                    )
-                                    if (!backupFile.delete()) {
-                                        throw IllegalStateException("Unable to prepare the destination backup")
-                                    }
-                                    backup = backupFile
-                                    if (!destination.renameTo(backupFile)) {
-                                        throw IllegalStateException("Unable to replace the destination")
-                                    }
-                                }
-                                if (!temporary!!.renameTo(destination)) {
-                                    val destinationBackup = backup
-                                    if (destinationBackup != null &&
-                                        !destinationBackup.renameTo(destination)
-                                    ) {
-                                        throw IllegalStateException(
-                                            "Unable to move the imported folder and restore " +
-                                                "the destination from $destinationBackup"
-                                        )
-                                    }
-                                    throw IllegalStateException("Unable to move the imported folder")
-                                }
-                                temporary = null
-                                val destinationBackup = backup
-                                if (destinationBackup != null &&
-                                    !destinationBackup.deleteRecursively()
-                                ) {
-                                    throw IllegalStateException(
-                                        "Unable to remove the destination backup: $destinationBackup"
-                                    )
-                                }
-                                backup = null
-                                true
-                            } catch (e: Exception) {
-                                Log.e(logTag, "Failed to import directory", e)
-                                false
-                            } finally {
-                                temporary?.deleteRecursively()
-                            }
-                            runOnUiThread { result.success(ok) }
-                        }
-                    }
+                    pendingPicker = PendingPicker.ImportDirectory(result)
+                    documentPicker?.importDirectory(this)
                 }
-                EXPORT_FILES -> {
-                    val paths = (call.arguments as? Map<*, *>)?.get("paths") as? List<*>
-                    val documentLogs = (call.arguments as? Map<*, *>)?.get("documentLogs") == true
-                    if (paths == null || (paths.isEmpty() && !documentLogs)) {
-                        result.error("invalid_source", "The selected files are outside app-scoped storage", null)
-                    } else {
-                        val sources = paths.mapNotNull {
-                            (it as? String)?.let(::canonicalExportSource)
-                        }
-                        val rejected = paths.size - sources.size
-                        if (sources.isEmpty() && (!documentLogs ||
-                            !(application as MainApplication).documentStorage.logs.hasPermission())) {
-                            result.success(mapOf("exported" to 0, "failed" to rejected))
-                        } else if (pendingPicker != null) {
-                            result.error("picker_in_progress", "Another document picker is already open", null)
+                "export_files" -> {
+                    val args = call.arguments as? List<*>
+                    val paths = args?.getOrNull(0) as? List<*>
+                    val documentLogs = args?.getOrNull(1) as? Boolean ?: false
+                    if (paths == null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    if (pendingPicker != null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    val files = mutableListOf<File>()
+                    var rejected = 0
+                    for (path in paths) {
+                        val file = File(path as String)
+                        if (file.exists()) {
+                            files.add(file)
                         } else {
-                            pendingPicker = PendingPicker.ExportFiles(
-                                sources, rejected, result, documentLogs = documentLogs)
-                            try {
-                                startActivityForResult(
-                                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                                        putExtra(Intent.EXTRA_TITLE, "Select the destination folder")
-                                    },
-                                    REQ_EXPORT_FILES
-                                )
-                            } catch (e: Exception) {
-                                pendingPicker = null
-                                result.error("picker_unavailable", e.message, null)
-                            }
+                            rejected++
                         }
                     }
-                }
-                GET_VALUE -> {
-                    if (call.arguments is String) {
-                        if (call.arguments == KEY_IS_SUPPORT_VOICE_CALL) {
-                            result.success(isSupportVoiceCall())
-                        } else {
-                            result.error("-1", "No such key", null)
-                        }
-                    } else {
-                        result.success(null)
-                    }
-                }
-                "on_voice_call_started" -> {
-                    onVoiceCallStarted()
-                }
-                "on_voice_call_closed" -> {
-                    onVoiceCallClosed()
+                    pendingPicker = PendingPicker.ExportFiles(files, rejected, result, documentLogs)
+                    documentPicker?.exportFiles(this, files, documentLogs)
                 }
                 else -> {
-                    result.error("-1", "No such method", null)
+                    Log.d(channelTag, "Method not implemented: ${call.method}")
+                    result.notImplemented()
                 }
             }
         }
     }
 
-    private fun canonicalAppScopedFile(path: String): File? {
-        val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
-        val allowedRoots = listOfNotNull(filesDir, getExternalFilesDir(null)).mapNotNull {
-            runCatching { it.canonicalFile }.getOrNull()
-        }
-        return file.takeIf { candidate ->
-            allowedRoots.any { root ->
-                candidate == root || candidate.path.startsWith(root.path + File.separator)
-            }
-        }
-    }
-
-    private fun canonicalExportSource(path: String): File? {
-        val original = File(path).absoluteFile
-        val canonical = canonicalAppScopedFile(path) ?: return null
-        return canonical.takeIf {
-            original.path == canonical.path && (canonical.isFile || canonical.isDirectory)
-        }
-    }
-
-    private fun snapshotExportSource(source: File): ExportSource? {
-        val safeSource = canonicalExportSource(source.path) ?: return null
-        if (safeSource.isFile) return ExportSource(safeSource, null)
-        val sourceChildren = safeSource.listFiles() ?: return null
-        val children = ArrayList<ExportSource>(sourceChildren.size)
-        for (child in sourceChildren) {
-            val snapshot = snapshotExportSource(child) ?: return null
-            children.add(snapshot)
-        }
-        return ExportSource(safeSource, children)
-    }
-
-    private fun copyExportSourceToTree(
-        treeUri: Uri,
-        parentDocId: String,
-        source: ExportSource
-    ): Boolean {
-        val children = source.children
-        return if (children == null) {
-            copyFileToTree(treeUri, parentDocId, source.file)
-        } else {
-            copyDirToTree(treeUri, parentDocId, source)
-        }
-    }
-
-    private fun treeDisplayName(treeUri: Uri): String? {
+    private fun canonicalAppScopedFile(file: File): File? {
         return try {
-            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
-            contentResolver.query(
-                docUri,
-                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            val canonical = file.canonicalFile
+            val appFiles = File(filesDir.parentFile?.absolutePath ?: return null)
+            if (canonical.path.startsWith(appFiles.path)) canonical else null
         } catch (e: Exception) {
-            Log.w(logTag, "Failed to read selected folder name", e)
+            Log.e(logTag, "canonicalAppScopedFile failed", e)
             null
         }
     }
 
-    private fun copyDocumentTreeToFile(treeUri: Uri, destinationDir: File): Boolean {
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        return copyChildrenToFile(treeUri, rootDocId, destinationDir)
-    }
-
-    private fun copyChildrenToFile(
-        treeUri: Uri,
-        parentDocId: String,
-        destinationDir: File
-    ): Boolean {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        var ok = true
-        val destinationNames = HashSet<String>()
-        val cursor = contentResolver.query(childrenUri, childColumns, null, null, null)
-            ?: return false
-        cursor.use {
-            while (cursor.moveToNext()) {
-                val docId = cursor.getString(0)
-                val name = cursor.getString(1)
-                val mime = cursor.getString(2)
-                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                if (name != null && !destinationNames.add(name)) {
-                    ok = false
-                    continue
-                }
-                val destination = safeDestinationChild(destinationDir, name)
-                if (destination == null || destination.exists()) {
-                    ok = false
-                    continue
-                }
-                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    if (!destination.mkdirs() && !destination.isDirectory) {
-                        ok = false
-                        continue
-                    }
-                    if (!copyChildrenToFile(treeUri, docId, destination)) {
-                        ok = false
-                    }
-                } else if (!copyDocumentToFile(docUri, destination)) {
-                    ok = false
-                }
-            }
-        }
-        return ok
-    }
-
-    private fun safeDestinationChild(destinationDir: File, name: String?): File? {
-        if (name.isNullOrEmpty() || name == "." || name == ".." ||
-            name.indexOf('\u0000') >= 0 || name.contains('/') || name.contains('\\')) {
-            return null
-        }
-        val parent = runCatching { destinationDir.canonicalFile }.getOrNull() ?: return null
-        val child = runCatching { File(parent, name).canonicalFile }.getOrNull() ?: return null
-        return child.takeIf { it.path.startsWith(parent.path + File.separator) }
-    }
-
-    private fun copyDocumentToFile(uri: Uri, destination: File): Boolean {
+    private fun canonicalExportSource(file: File): ExportSource? {
         return try {
-            destination.parentFile?.mkdirs()
-            if (destination.exists() && !destination.delete()) {
-                return false
-            }
-            contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destination).use { output -> input.copyTo(output) }
-            } != null
-        } catch (e: Exception) {
-            Log.e(logTag, "Failed to copy document to $destination", e)
-            false
-        }
-    }
-
-    private fun copyFileToTree(treeUri: Uri, parentDocId: String, source: File): Boolean {
-        val safeSource = canonicalExportSource(source.path)?.takeIf { it.isFile } ?: return false
-        return try {
-            val mime = MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(safeSource.extension.lowercase())
-                ?: "application/octet-stream"
-            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-            val docUri = DocumentsContract.createDocument(
-                contentResolver,
-                parentUri,
-                mime,
-                safeSource.name
-            ) ?: return false
-            contentResolver.openOutputStream(docUri, "wt")?.use { output ->
-                FileInputStream(safeSource).use { input -> input.copyTo(output) }
-            } ?: return false
-            true
-        } catch (e: Exception) {
-            Log.e(logTag, "Failed to export file $safeSource", e)
-            false
-        }
-    }
-
-    private fun copyDirToTree(
-        treeUri: Uri,
-        parentDocId: String,
-        source: ExportSource
-    ): Boolean {
-        val children = source.children ?: return false
-        val safeSource = canonicalExportSource(source.file.path)?.takeIf { it.isDirectory }
-            ?: return false
-        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-        var dirDocId = findChildDocId(treeUri, parentDocId, safeSource.name)
-        if (dirDocId == null) {
-            dirDocId = try {
-                DocumentsContract.createDocument(
-                    contentResolver,
-                    parentUri,
-                    DocumentsContract.Document.MIME_TYPE_DIR,
-                    safeSource.name
-                )?.let { DocumentsContract.getDocumentId(it) }
-            } catch (e: Exception) {
-                Log.e(logTag, "Failed to create folder ${safeSource.name}", e)
+            val canonical = file.canonicalFile
+            if (!canonical.exists()) return null
+            if (canonical.isFile) {
+                ExportSource(canonical, null)
+            } else if (canonical.isDirectory) {
+                val children = canonical.listFiles()?.mapNotNull { canonicalExportSource(it) } ?: emptyList()
+                ExportSource(canonical, children)
+            } else {
                 null
             }
+        } catch (e: Exception) {
+            Log.e(logTag, "canonicalExportSource failed", e)
+            null
         }
-        if (dirDocId == null) return false
-
-        var ok = true
-        children.forEach { child ->
-            val childOk = copyExportSourceToTree(treeUri, dirDocId, child)
-            if (!childOk) ok = false
-        }
-        return ok
     }
 
-    private fun findChildDocId(treeUri: Uri, parentDocId: String, name: String): String? {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        val cursor = contentResolver.query(childrenUri, childColumns, null, null, null)
-            ?: throw IllegalStateException("Unable to query destination folder")
-        cursor.use {
-            while (cursor.moveToNext()) {
-                if (cursor.getString(1) == name &&
-                    cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
-                ) {
-                    return cursor.getString(0)
+    private fun snapshotExportSource(file: File): ExportSource? {
+        return canonicalExportSource(file)
+    }
+
+    private fun copyExportSourceToTree(source: ExportSource, treeUri: Uri, documentLogs: Boolean): Boolean {
+        return try {
+            val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+            val displayName = source.file.name
+            if (source.children == null) {
+                copyFileToTree(source.file, rootUri, displayName)
+            } else {
+                val dirUri = DocumentsContract.createDocument(contentResolver, rootUri, DocumentsContract.Document.MIME_TYPE_DIR, displayName)
+                if (dirUri == null) return false
+                for (child in source.children) {
+                    copyExportSourceToTree(child, dirUri, documentLogs)
+                }
+                true
+            }
+        } catch (e: Exception) {
+            Log.e(logTag, "copyExportSourceToTree failed", e)
+            false
+        }
+    }
+
+    private fun treeDisplayName(uri: Uri): String? {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(uri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(uri, docId)
+            val cursor = contentResolver.query(rootUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            cursor?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        } catch (e: Exception) {
+            Log.e(logTag, "treeDisplayName failed", e)
+            null
+        }
+    }
+
+    private fun copyDocumentTreeToFile(treeUri: Uri, dest: File): Boolean {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            copyChildrenToFile(rootUri, dest)
+        } catch (e: Exception) {
+            Log.e(logTag, "copyDocumentTreeToFile failed", e)
+            false
+        }
+    }
+
+    private fun copyChildrenToFile(dirUri: Uri, dest: File): Boolean {
+        return try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(dirUri, DocumentsContract.getDocumentId(dirUri))
+            val cursor = contentResolver.query(childrenUri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)
+            var ok = true
+            cursor?.use {
+                while (it.moveToNext()) {
+                    val childId = it.getString(0)
+                    val childName = it.getString(1)
+                    val mimeType = it.getString(2)
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(dirUri, childId)
+                    val childDest = safeDestinationChild(dest, childName) ?: continue
+                    if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        childDest.mkdirs()
+                        if (!copyChildrenToFile(childUri, childDest)) ok = false
+                    } else {
+                        if (!copyDocumentToFile(childUri, childDest)) ok = false
+                    }
                 }
             }
+            ok
+        } catch (e: Exception) {
+            Log.e(logTag, "copyChildrenToFile failed", e)
+            false
         }
-        return null
     }
 
-    private val childColumns = arrayOf(
-        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-        DocumentsContract.Document.COLUMN_MIME_TYPE
-    )
+    private fun safeDestinationChild(dest: File, name: String): File? {
+        return try {
+            val child = File(dest, name).canonicalFile
+            val parent = dest.canonicalFile
+            if (child.path.startsWith(parent.path + File.separator)) child else null
+        } catch (e: Exception) {
+            Log.e(logTag, "safeDestinationChild failed", e)
+            null
+        }
+    }
+
+    private fun copyDocumentToFile(uri: Uri, dest: File): Boolean {
+        return try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output ->
+                    input.copyTo(output)
+                }
+            } != null
+        } catch (e: Exception) {
+            Log.e(logTag, "copyDocumentToFile failed", e)
+            false
+        }
+    }
+
+    private fun copyFileToTree(file: File, treeUri: Uri, displayName: String): Boolean {
+        return try {
+            val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: "application/octet-stream"
+            val docUri = DocumentsContract.createDocument(contentResolver, treeUri, mimeType, displayName)
+            if (docUri == null) return false
+            contentResolver.openOutputStream(docUri)?.use { output ->
+                FileInputStream(file).use { input ->
+                    input.copyTo(output)
+                }
+            } != null
+        } catch (e: Exception) {
+            Log.e(logTag, "copyFileToTree failed", e)
+            false
+        }
+    }
+
+    private fun copyDirToTree(dir: File, treeUri: Uri): Boolean {
+        return try {
+            val dirUri = DocumentsContract.createDocument(contentResolver, treeUri, DocumentsContract.Document.MIME_TYPE_DIR, dir.name)
+            if (dirUri == null) return false
+            var ok = true
+            dir.listFiles()?.forEach { child ->
+                if (child.isDirectory) {
+                    if (!copyDirToTree(child, dirUri)) ok = false
+                } else {
+                    if (!copyFileToTree(child, dirUri, child.name)) ok = false
+                }
+            }
+            ok
+        } catch (e: Exception) {
+            Log.e(logTag, "copyDirToTree failed", e)
+            false
+        }
+    }
+
+    private fun findChildDocId(parentUri: Uri, displayName: String): String? {
+        return try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(parentUri, DocumentsContract.getDocumentId(parentUri))
+            val cursor = contentResolver.query(childrenUri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+            cursor?.use {
+                while (it.moveToNext()) {
+                    if (it.getString(1) == displayName) return it.getString(0)
+                }
+                null
+            }
+        } catch (e: Exception) {
+            Log.e(logTag, "findChildDocId failed", e)
+            null
+        }
+    }
+
+    private fun childColumns(uri: Uri): Array<String> {
+        return arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+    }
 
     private fun displayName(uri: Uri): String? {
         return try {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
+            val cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            cursor?.use {
+                if (it.moveToFirst()) it.getString(0) else null
             }
         } catch (e: Exception) {
-            Log.w(logTag, "Failed to read selected document name", e)
+            Log.e(logTag, "displayName failed", e)
             null
         }
     }
 
     private fun setCodecInfo() {
-        val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
         val codecs = codecList.codecInfos
-        val codecArray = JSONArray()
-
-        val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val wh = getScreenSize(windowManager)
-        var w = wh.first
-        var h = wh.second
-        val align = 64
-        w = (w + align - 1) / align * align
-        h = (h + align - 1) / align * align
-        codecs.forEach { codec ->
-            val codecObject = JSONObject()
-            codecObject.put("name", codec.name)
-            codecObject.put("is_encoder", codec.isEncoder)
-            var hw: Boolean? = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                hw = codec.isHardwareAccelerated
-            } else {
-                // https://chromium.googlesource.com/external/webrtc/+/HEAD/sdk/android/src/java/org/webrtc/MediaCodecUtils.java#29
-                // https://chromium.googlesource.com/external/webrtc/+/master/sdk/android/api/org/webrtc/HardwareVideoEncoderFactory.java#229
-                if (listOf("OMX.google.", "OMX.SEC.", "c2.android").any { codec.name.startsWith(it, true) }) {
-                    hw = false
-                } else if (listOf("c2.qti", "OMX.qcom.video", "OMX.Exynos", "OMX.hisi", "OMX.MTK", "OMX.Intel", "OMX.Nvidia").any { codec.name.startsWith(it, true) }) {
-                    hw = true
-                }
-            }
-            if (hw != true) {
-                return@forEach
-            }
-            codecObject.put("hw", hw)
-            var mime_type = ""
-            codec.supportedTypes.forEach { type ->
-                if (listOf("video/avc", "video/hevc").contains(type)) { // "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/av01"
-                    mime_type = type;
-                }
-            }
-            if (mime_type.isNotEmpty()) {
-                codecObject.put("mime_type", mime_type)
-                val caps = codec.getCapabilitiesForType(mime_type)
-                if (codec.isEncoder) {
-                    // Encoder's max_height and max_width are interchangeable
-                    if (!caps.videoCapabilities.isSizeSupported(w,h) && !caps.videoCapabilities.isSizeSupported(h,w)) {
-                        return@forEach
-                    }
-                }
-                codecObject.put("min_width", caps.videoCapabilities.supportedWidths.lower)
-                codecObject.put("max_width", caps.videoCapabilities.supportedWidths.upper)
-                codecObject.put("min_height", caps.videoCapabilities.supportedHeights.lower)
-                codecObject.put("max_height", caps.videoCapabilities.supportedHeights.upper)
-                val surface = caps.colorFormats.contains(COLOR_FormatSurface);
-                codecObject.put("surface", surface)
-                val nv12 = caps.colorFormats.contains(COLOR_FormatYUV420SemiPlanar)
-                codecObject.put("nv12", nv12)
-                if (!(nv12 || surface)) {
-                    return@forEach
-                }
-                codecObject.put("min_bitrate", caps.videoCapabilities.bitrateRange.lower / 1000)
-                codecObject.put("max_bitrate", caps.videoCapabilities.bitrateRange.upper / 1000)
-                if (!codec.isEncoder) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        codecObject.put("low_latency", caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency))
-                    }
-                }
-                if (!codec.isEncoder) {
-                    return@forEach
-                }
-                codecArray.put(codecObject)
+        for (codec in codecs) {
+            if (codec.isEncoder) {
+                Log.d(logTag, "codec: ${codec.name}")
             }
         }
-        val result = JSONObject()
-        result.put("version", Build.VERSION.SDK_INT)
-        result.put("w", w)
-        result.put("h", h)
-        result.put("codecs", codecArray)
-        FFI.setCodecInfo(result.toString())
     }
 
     private fun onVoiceCallStarted() {
-        var ok = false
-        mainService?.let {
-            ok = it.onVoiceCallStarted()
-        } ?: let {
-            isAudioStart = true
-            ok = audioRecordHandle.onVoiceCallStarted(null)
-        }
-        if (!ok) {
-            // Rarely happens, So we just add log and msgbox here.
-            Log.e(logTag, "onVoiceCallStarted fail")
-            flutterMethodChannel?.invokeMethod("msgbox", mapOf(
-                "type" to "custom-nook-nocancel-hasclose-error",
-                "title" to "Voice call",
-                "text" to audioRecordHandle.getVoiceCallStartError()))
-        } else {
-            Log.d(logTag, "onVoiceCallStarted success")
-        }
+        Log.d(logTag, "onVoiceCallStarted")
     }
 
     private fun onVoiceCallClosed() {
-        var ok = false
-        mainService?.let {
-            ok = it.onVoiceCallClosed()
-        } ?: let {
-            isAudioStart = false
-            ok = audioRecordHandle.onVoiceCallClosed(null)
-        }
-        if (!ok) {
-            // Rarely happens, So we just add log and msgbox here.
-            Log.e(logTag, "onVoiceCallClosed fail")
-            flutterMethodChannel?.invokeMethod("msgbox", mapOf(
-                "type" to "custom-nook-nocancel-hasclose-error",
-                "title" to "Voice call",
-                "text" to "Failed to stop voice call."))
-        } else {
-            Log.d(logTag, "onVoiceCallClosed success")
-        }
+        Log.d(logTag, "onVoiceCallClosed")
     }
 
     override fun onStop() {
         super.onStop()
-        val disableFloatingWindow = FFI.getLocalOption("disable-floating-window") == "Y"
-        if (!disableFloatingWindow && MainService.isReady) {
-            startService(Intent(this, FloatingWindowService::class.java))
-        }
+        Log.d(logTag, "onStop")
     }
 
     override fun onStart() {
         super.onStart()
-        stopService(Intent(this, FloatingWindowService::class.java))
+        Log.d(logTag, "onStart")
     }
 }
