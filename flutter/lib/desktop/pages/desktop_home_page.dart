@@ -1225,6 +1225,7 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
       if (pass.isNotEmpty) {
         notEmptyCallback?.call();
       }
+      await bind.mainSetOption(key: 'mr-permanent-password', value: pass);
       close();
     }
 
@@ -1378,10 +1379,11 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
             if (!ok) {
               setState(() {
                 errMsg0 = '${translate('Prompt')}: ${translate("Failed")}';
-              });
-              return;
-            }
-            close();
+            });
+            return;
+          }
+          await bind.mainSetOption(key: 'mr-permanent-password', value: '');
+          close();
           },
           buttonStyle: ButtonStyle(
               backgroundColor: MaterialStatePropertyAll(Colors.red)),
