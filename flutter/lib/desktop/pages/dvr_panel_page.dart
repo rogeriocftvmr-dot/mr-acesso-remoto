@@ -351,6 +351,7 @@ class _DvrRegistryDialogState extends State<_DvrRegistryDialog> {
   final _nameController = TextEditingController();
   final _idController = TextEditingController();
   final _noteController = TextEditingController();
+  final _tecnicoFoneController = TextEditingController();
   bool _useSavedPassword = true;
   bool _editing = false;
   String? _editingId;
@@ -361,6 +362,7 @@ class _DvrRegistryDialogState extends State<_DvrRegistryDialog> {
     _nameController.dispose();
     _idController.dispose();
     _noteController.dispose();
+    _tecnicoFoneController.dispose();
     super.dispose();
   }
 
@@ -371,6 +373,7 @@ class _DvrRegistryDialogState extends State<_DvrRegistryDialog> {
       _nameController.text = '';
       _idController.text = '';
       _noteController.text = '';
+      _tecnicoFoneController.text = '';
       _useSavedPassword = true;
       _error = null;
     });
@@ -383,6 +386,7 @@ class _DvrRegistryDialogState extends State<_DvrRegistryDialog> {
       _nameController.text = client.name;
       _idController.text = client.displayId;
       _noteController.text = client.note;
+      _tecnicoFoneController.text = client.technicianPhone;
       _useSavedPassword = client.useSavedPassword;
       _error = null;
     });
@@ -392,6 +396,10 @@ class _DvrRegistryDialogState extends State<_DvrRegistryDialog> {
     final name = _nameController.text.trim();
     final id = DvrClientRegistry.normalizeId(_idController.text);
     final note = _noteController.text.trim();
+  final foneDigitos = _tecnicoFoneController.text.replaceAll(RegExp(r'[^0-9]'), '');
+  final technicianPhone = foneDigitos.isEmpty
+      ? ''
+      : (foneDigitos.startsWith('55') ? foneDigitos : '55$foneDigitos');
     if (name.isEmpty) {
       setState(() => _error = 'Escreva o nome da loja.');
       return;
@@ -404,6 +412,7 @@ class _DvrRegistryDialogState extends State<_DvrRegistryDialog> {
       id: id,
       name: name,
       note: note,
+      technicianPhone: technicianPhone,
       useSavedPassword: _useSavedPassword,
       selected: true,
     );
@@ -588,10 +597,12 @@ class _DvrRegistryDialogState extends State<_DvrRegistryDialog> {
             controller: _noteController,
             decoration: const InputDecoration(
               labelText: 'Observação',
-              hintText: 'caixa 2, servidor da loja…',
-            ),
+            hintText: 'caixa 2, servidor da loja…',
           ),
-          CheckboxListTile(
+        ),
+        const SizedBox(height: 8),
+        TextField(controller: _tecnicoFoneController, decoration: const InputDecoration(labelText: 'WhatsApp do técnico', hintText: '11 96257-9428', helperText: 'Número do técnico que atende este cliente. É para ele que vai o suporte do cliente.'), keyboardType: TextInputType.phone),
+        CheckboxListTile(
             title: const Text(
               'Usar senha guardada',
               style: TextStyle(color: Colors.white),
