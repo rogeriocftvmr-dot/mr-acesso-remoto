@@ -289,8 +289,11 @@ _buildStatusPill(context),
         final nome = await _mrObterNomeCliente(context);
         if (nome == null || nome.trim().isEmpty) return;
         final id = gFFI.serverModel.serverId.text;
-        final senha = gFFI.serverModel.serverPasswd.text;
-        final msg = 'Olá! Preciso de suporte remoto. Meu nome é ${nome.trim()}. Meu ID no MR Acesso Remoto: $id. Minha senha temporária: $senha. Pode se conectar, por favor?';
+        final fixa = bind.mainGetOptionSync(key: 'mr-permanent-password');
+        final temFixa = fixa != null && fixa.isNotEmpty;
+        final senha = temFixa ? fixa! : gFFI.serverModel.serverPasswd.text;
+        final rotuloSenha = temFixa ? 'Minha senha permanente' : 'Minha senha temporária';
+        final msg = 'Olá! Preciso de suporte remoto. Meu nome é ${nome.trim()}. Meu ID no MR Acesso Remoto: $id. $rotuloSenha: $senha. Pode se conectar, por favor?';
         String numero;
         if (isTecnico) { numero = '5511962579428'; } else {
           final fone = await _mrObterFoneTecnico(context);
