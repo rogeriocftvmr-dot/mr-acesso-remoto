@@ -10,7 +10,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 /// MR Acesso Remoto — cadastro local de clientes do painel DVR.
 ///
-/// Guarda SÓ: id, nome da loja, observação e o marcador "usar senha
+/// Guarda SÓ: id, nome da loja, observação, telefone do técnico e o marcador "usar senha
 /// guardada". A senha NUNCA fica aqui e nunca fica em texto: ela vive no
 /// mecanismo de senha lembrada do próprio cliente (o hash guardado por
 /// cliente), e o painel só pede a senha na primeira conexão de cada um.
@@ -34,6 +34,8 @@ class DvrClient {
 
   /// Observação livre (ex.: "caixa 2", "servidor da loja").
   final String note;
+  /// WhatsApp do técnico que atende este cliente (só dígitos com DDI, ex.: 5511962579428). É para este número que vai o suporte do cliente.
+  final String technicianPhone;
 
   /// Marcador "usar senha guardada". Na fase 1 é só um dado guardado e
   /// mostrado na lista: a entrada sempre tenta primeiro a senha guardada
@@ -50,6 +52,7 @@ class DvrClient {
     required this.id,
     required this.name,
     this.note = '',
+    this.technicianPhone = '',
     this.useSavedPassword = true,
     this.selected = true,
   });
@@ -58,6 +61,7 @@ class DvrClient {
     String? id,
     String? name,
     String? note,
+    String? technicianPhone,
     bool? useSavedPassword,
     bool? selected,
   }) {
@@ -65,6 +69,7 @@ class DvrClient {
       id: id ?? this.id,
       name: name ?? this.name,
       note: note ?? this.note,
+      technicianPhone: technicianPhone ?? this.technicianPhone,
       useSavedPassword: useSavedPassword ?? this.useSavedPassword,
       selected: selected ?? this.selected,
     );
@@ -75,6 +80,7 @@ class DvrClient {
       'id': id,
       'name': name,
       'note': note,
+      'technicianPhone': technicianPhone,
       'useSavedPassword': useSavedPassword,
       'selected': selected,
     };
@@ -86,6 +92,7 @@ class DvrClient {
       id: DvrClientRegistry.normalizeId(rawId),
       name: (json['name'] ?? '').toString(),
       note: (json['note'] ?? '').toString(),
+      technicianPhone: (json['technicianPhone'] ?? '').toString(),
       useSavedPassword: json['useSavedPassword'] != false,
       selected: json['selected'] != false,
     );
