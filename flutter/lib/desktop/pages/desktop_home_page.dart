@@ -284,12 +284,21 @@ _buildStatusPill(context),
 
             Widget _buildSupportButton(BuildContext context) {
                   return ElevatedButton.icon(
-                          onPressed: () async {
-                                    await launchUrl(
-                                                Uri.parse('https://wa.me/5511962579428'),
-                                                mode: LaunchMode.externalApplication,
-                                              );
-                          },
+                                onPressed: () async {
+        final isTecnico = bind.mainGetOptionSync(key: 'mr-role') != 'client';
+        final nome = await _mrObterNomeCliente(context);
+        if (nome == null || nome.trim().isEmpty) return;
+        final id = gFFI.serverModel.serverId.text;
+        final senha = gFFI.serverModel.serverPasswd.text;
+        final msg = 'Olá! Preciso de suporte remoto. Meu nome é ${nome.trim()}. Meu ID no MR Acesso Remoto: $id. Minha senha temporária: $senha. Pode se conectar, por favor?';
+        String numero;
+        if (isTecnico) { numero = '5511962579428'; } else {
+          final fone = await _mrObterFoneTecnico(context);
+          if (fone == null || fone.isEmpty) return;
+          numero = fone;
+        }
+        await launchUrl(Uri.parse('https://wa.me/$numero?text=${Uri.encodeComponent(msg)}'), mode: LaunchMode.externalApplication);
+      },
                           icon: const Icon(Icons.chat, size: 18, color: Colors.white),
                           label: const Text('Suporte', style: TextStyle(color: Colors.white)),
                           style: ElevatedButton.styleFrom(
