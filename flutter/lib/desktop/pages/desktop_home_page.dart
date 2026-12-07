@@ -304,10 +304,50 @@ _buildStatusPill(context),
                           style: ElevatedButton.styleFrom(
                                     backgroundColor: Colors.green,
                                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                  ),
-                        );
-            }
-            Widget _buildDvrButton(BuildContext context) {
+      ),
+    );
+  }
+
+  Future<String?> _mrObterNomeCliente(BuildContext context) async {
+    final salvo = bind.mainGetOptionSync(key: 'mr-client-name');
+    if (salvo != null && salvo.trim().isNotEmpty) return salvo.trim();
+    final controller = TextEditingController(text: '');
+    String? nome;
+    await gFFI.dialogManager.show((setState, close, context) {
+      return CustomAlertDialog(
+        title: Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.person, color: MyTheme.accent), const Text('Seu nome').paddingOnly(left: 10)]),
+        content: ConstrainedBox(constraints: const BoxConstraints(minWidth: 400), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Qual o seu nome? Ele vai na mensagem de suporte para o técnico saber quem é você.'), const SizedBox(height: 12), TextField(controller: controller, autofocus: true, decoration: const InputDecoration(labelText: 'Seu nome', hintText: 'Ex.: Maria da Loja')).workaroundFreezeLinuxMint()])),
+        actions: [dialogButton("Cancel", icon: const Icon(Icons.close_rounded), onPressed: close, isOutline: true), dialogButton("OK", icon: const Icon(Icons.done_rounded), onPressed: () { nome = controller.text.trim(); close(); })],
+        onCancel: close,
+      );
+    });
+    if (nome == null || nome!.isEmpty) return null;
+    await bind.mainSetOption(key: 'mr-client-name', value: nome!);
+    return nome;
+  }
+
+  Future<String?> _mrObterFoneTecnico(BuildContext context) async {
+    final salvo = bind.mainGetOptionSync(key: 'mr-tecnico-whatsapp');
+    if (salvo != null && salvo.trim().isNotEmpty) return salvo.trim();
+    final controller = TextEditingController(text: '');
+    String? fone;
+    await gFFI.dialogManager.show((setState, close, context) {
+      return CustomAlertDialog(
+        title: Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.support_agent, color: MyTheme.accent), const Text('WhatsApp do seu técnico').paddingOnly(left: 10)]),
+        content: ConstrainedBox(constraints: const BoxConstraints(minWidth: 400), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Qual o WhatsApp do técnico que atende você? É para ele que vai o pedido de suporte.'), const SizedBox(height: 12), TextField(controller: controller, autofocus: true, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'WhatsApp do técnico', hintText: 'Ex.: 11 96257-9428')).workaroundFreezeLinuxMint()])),
+        actions: [dialogButton("Cancel", icon: const Icon(Icons.close_rounded), onPressed: close, isOutline: true), dialogButton("OK", icon: const Icon(Icons.done_rounded), onPressed: () { fone = controller.text.trim(); close(); })],
+        onCancel: close,
+      );
+    });
+    if (fone == null || fone!.isEmpty) return null;
+    final digitos = fone!.replaceAll(RegExp(r'[^0-9]'), '');
+    final normalizado = digitos.startsWith('55') ? digitos : '55$digitos';
+    if (normalizado.length < 12) return null;
+    await bind.mainSetOption(key: 'mr-tecnico-whatsapp', value: normalizado);
+    return normalizado;
+  }
+
+  Widget _buildDvrButton(BuildContext context) {
                   return ElevatedButton.icon(
                           onPressed: () async {
                                     if (stateGlobal.svcStatus.value != SvcStatus.ready) {
