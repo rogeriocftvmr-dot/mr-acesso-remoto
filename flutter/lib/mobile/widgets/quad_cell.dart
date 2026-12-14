@@ -1,0 +1,770 @@
+// Caminho no repositório: flutter/lib/mobile/widgets/quad_cell.dart
+// Quad dentro da sessão — MR Acesso Remoto (build 22).
+// NADA com o nome do aplicativo original aparece em nenhum texto visível
+// deste arquivo.
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../common.dart';
+import '../../consts.dart';
+import '../../models/dvr_model.dart';
+import '../../models/input_model.dart';
+import '../../models/model.dart';
+import '../../models/platform_model.dart';
+import '../../models/quad_model.dart';
+
+/// Um quadrado do quad.
+///
+/// Cada quadrado tem a sua própria sessão ([FFI] com UUID novo), mesmo
+/// mecanismo da grade DVR da build 21. É isso que permite misturar:
+/// dois quadrados podem ser dois monitores do MESMO cliente (duas
+/// sessões ao mesmo ID, cada uma pedindo um monitor) e os outros dois
+/// podem ser de outro cliente.
+///
+/// Como o monitor é escolhido: a sessão nasce no monitor principal e,
+/// assim que a informação do cliente chega (pi.isSet / displaysCount),
+/// pedimos o monitor do quadrado com [openMonitorInTheSameTab] — o
+/// mesmo caminho do seletor Monitor 1/2/3 da sessão única, que chama
+/// `bind.sessionSwitchDisplay` com a lista de monitores da sessão.
+/// `recordSelection: false` para o quadrado não mexer na preferência
+/// de monitor da sessão principal.
+///
+/// Toque no quad: um toque seleciona o quadrado e move o mouse do
+/// cliente para onde tocou; dois toques abrem em tela cheia. Na tela
+/// cheia o toque controla (clica, arrasta, segurar = clique direito,
+/// dois dedos rolam) e dois toques voltam ao quad. Para o clique da
+/// tela cheia não disparar antes do segundo toque, o clique simples
+/// espera 250 ms — é o preço do "dois cliques volta" que ele pediu;
+/// o botão de voltar na mini-barra continua imediato.
+class QuadCell extends StatefulWidget {
+  final int index;
+  final QuadSlotSpec spec;
+  final QuadModel model;
+
+  /// Atraso para montar a sessão (abertura do quad escalonada, para os
+  /// diálogos de senha não empilharem).
+  final Duration startDelay;
+
+  /// Abre a folha "Adicionar tela" / "Trocar tela" deste quadrado.
+  final VoidCallback onChangeSlot;
+
+  const QuadCell({
+    Key? key,
+    required this.index,
+    required this.spec,
+    required this.model,
+    required this.onChangeSlot,
+    this.startDelay = Duration.zero,
+  }) : super(key: key);
+
+  @override
+  State<QuadCell> createState() => _QuadCellState();
+}
+
+class _QuadCellState extends State<QuadCell> {
+  FFI? _ffi;
+  Timer? _startTimer;
+  Timer? _clockTimer;
+  Timer? _progressTimer;
+  Worker? _focusedWorker;
+  Worker? _peerInfoWorker;
+  Worker? _displaysWorker;
+  final Rx<DvrCellStatus> _status = DvrCellStatus.idle.obs;
+  final RxString _sessionTime = ''.obs;
+  DateTime? _firstImageAt;
+  bool _audioMutedByQuad = false;
+  bool _displayRequested = false;
+  Size _bodySize = Size.zero;
+
+  static const String _initText =
+      '1111111111111111111111111111111111111111111111111111111111111111';
+  final TextEditingController _textController =
+      TextEditingController(text: _initText);
+  final FocusNode _keyboardFocusNode = FocusNode();
+  bool _keyboardOpen = false;
+  bool _resettingText = false;
+
+  final Map<int, Offset> _pointers = {};
+  Timer? _longPressTimer;
+  Timer? _singleTapTimer;
+  Offset? _downPos;
+  DateTime? _downAt;
+  bool _dragging = false;
+  bool _rightClicked = false;
+  double _scrollAccum = 0;
+
+  QuadModel get _model => widget.model;
+  QuadSlotSpec get _spec => widget.spec;
+  bool get _focused => _model.focusedIndex.value == widget.index;
+  bool get _selected => _model.selectedIndex.value == widget.index;
+
+  @override
+  void initState() {
+    super.initState();
+    _startTimer = Timer(widget.startDelay, () {
+      if (mounted) _startSession();
+    });
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_firstImageAt != null && mounted) {
+        _sessionTime.value =
+            _formatDuration(DateTime.now().difference(_firstImageAt!));
+      }
+    });
+    _focusedWorker = ever<int?>(_model.focusedIndex, (index) {
+      final ffi = _ffi;
+      if (ffi == null || !mounted) return;
+      if (index == widget.index) {
+        ffi.inputModel.enterOrLeave(true);
+        _unmuteAudio(ffi);
+        _setQuality(ffi, kRemoteImageQualityBalanced);
+      } else {
+        _muteAudio(ffi);
+        _setQuality(ffi, kRemoteImageQualityLow);
+        if (_keyboardOpen) _closeKeyboard();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _startTimer?.cancel();
+    _clockTimer?.cancel();
+    _progressTimer?.cancel();
+    _longPressTimer?.cancel();
+    _singleTapTimer?.cancel();
+    _focusedWorker?.dispose();
+    _peerInfoWorker?.dispose();
+    _displaysWorker?.dispose();
+    _textController.dispose();
+    _keyboardFocusNode.dispose();
+    _stopSession();
+    super.dispose();
+  }
+
+  void _startSession() {
+    _status.value = DvrCellStatus.connecting;
+    _firstImageAt = null;
+    _sessionTime.value = '';
+    _audioMutedByQuad = false;
+    _displayRequested = false;
+    final ffi = FFI(Uuid().v4obj());
+    _ffi = ffi;
+    ffi.ffiModel.updateEventListener(ffi.sessionId, _spec.peerId);
+    ffi.imageModel.addCallbackOnFirstImage((String peerId) {
+      if (!mounted || _ffi != ffi) return;
+      _firstImageAt = DateTime.now();
+      _status.value = DvrCellStatus.connected;
+      _progressTimer?.cancel();
+      _applyCellPolicy(ffi);
+      _requestDisplay(ffi);
+    });
+    // O monitor do quadrado só pode ser pedido quando a lista de
+    // monitores do cliente já chegou.
+    _peerInfoWorker = ever<bool>(ffi.ffiModel.pi.isSet, (_) {
+      if (mounted && _ffi == ffi) _requestDisplay(ffi);
+    });
+    _displaysWorker = ever<int>(ffi.ffiModel.pi.displaysCount, (_) {
+      if (mounted && _ffi == ffi) _requestDisplay(ffi);
+    });
+    ffi.start(_spec.peerId);
+    _progressTimer?.cancel();
+    _progressTimer = Timer(const Duration(seconds: 30), () {
+      if (!mounted || _ffi != ffi) return;
+      if (_status.value == DvrCellStatus.connecting) {
+        _status.value = DvrCellStatus.noProgress;
+      }
+    });
+  }
+
+  /// Pede o monitor deste quadrado à sessão dele. Se o cliente tiver
+  /// menos monitores do que o quadrado pede (ex.: pediu Monitor 3 e o
+  /// cliente só tem 2), fica no último monitor que existe e a
+  /// mini-barra continua mostrando o que foi pedido — o aparelho real
+  /// confirma o comportamento.
+  void _requestDisplay(FFI ffi) {
+    if (_displayRequested) return;
+    final pi = ffi.ffiModel.pi;
+    if (!pi.isSet.value || pi.displays.isEmpty) return;
+    final wanted = _spec.displayIndex;
+    if (wanted == pi.currentDisplay) {
+      _displayRequested = true;
+      return;
+    }
+    final target = wanted < pi.displays.length
+        ? wanted
+        : pi.displays.length - 1;
+    _displayRequested = true;
+    openMonitorInTheSameTab(target, ffi, pi, recordSelection: false);
+  }
+
+  void _stopSession() {
+    final ffi = _ffi;
+    _ffi = null;
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    _peerInfoWorker?.dispose();
+    _peerInfoWorker = null;
+    _displaysWorker?.dispose();
+    _displaysWorker = null;
+    if (ffi != null) {
+      unawaited(bind.sessionClose(sessionId: ffi.sessionId));
+      unawaited(ffi.close());
+    }
+  }
+
+  void _applyCellPolicy(FFI ffi) {
+    _setQuality(
+        ffi, _focused ? kRemoteImageQualityBalanced : kRemoteImageQualityLow);
+    if (!_focused) _muteAudio(ffi);
+  }
+
+  void _setQuality(FFI ffi, String quality) {
+    bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: quality);
+  }
+
+  void _muteAudio(FFI ffi) {
+    final muted = bind.sessionGetToggleOptionSync(
+      sessionId: ffi.sessionId,
+      arg: 'disable-audio',
+    );
+    if (!muted) {
+      bind.sessionToggleOption(
+        sessionId: ffi.sessionId,
+        value: 'disable-audio',
+      );
+      _audioMutedByQuad = true;
+    }
+  }
+
+  void _unmuteAudio(FFI ffi) {
+    if (!_audioMutedByQuad) return;
+    final muted = bind.sessionGetToggleOptionSync(
+      sessionId: ffi.sessionId,
+      arg: 'disable-audio',
+    );
+    if (muted) {
+      bind.sessionToggleOption(
+        sessionId: ffi.sessionId,
+        value: 'disable-audio',
+      );
+    }
+    _audioMutedByQuad = false;
+  }
+
+  String _formatDuration(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes % 60;
+    final s = d.inSeconds % 60;
+    if (h > 0) {
+      return '${h.toString().padLeft(2, '0')}:'
+          '${m.toString().padLeft(2, '0')}:'
+          '${s.toString().padLeft(2, '0')}';
+    }
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  // ------------------------------------------------------------------
+  // Toque
+  // ------------------------------------------------------------------
+
+  Rect? _fitRect(Size box, ui.Image image) {
+    if (box.isEmpty || image.width == 0 || image.height == 0) return null;
+    final scale = math.min(box.width / image.width, box.height / image.height);
+    final w = image.width * scale;
+    final h = image.height * scale;
+    return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
+  }
+
+  Offset? _toRemote(Offset local) {
+    final ffi = _ffi;
+    final image = ffi?.imageModel.image;
+    if (ffi == null || image == null) return null;
+    final fit = _fitRect(_bodySize, image);
+    if (fit == null) return null;
+    final rect = ffi.ffiModel.rect;
+    final originX = rect?.left ?? 0;
+    final originY = rect?.top ?? 0;
+    final remoteW = rect?.width ?? image.width.toDouble();
+    final remoteH = rect?.height ?? image.height.toDouble();
+    final x = originX + (local.dx - fit.left) / fit.width * remoteW;
+    final y = originY + (local.dy - fit.top) / fit.height * remoteH;
+    return Offset(
+      x.clamp(originX, originX + remoteW - 1),
+      y.clamp(originY, originY + remoteH - 1),
+    );
+  }
+
+  void _moveTo(Offset local) {
+    final ffi = _ffi;
+    final remote = _toRemote(local);
+    if (ffi == null || remote == null) return;
+    ffi.inputModel.moveMouse(remote.dx, remote.dy);
+  }
+
+  /// No quad: um toque seleciona e move o mouse; dois toques abrem.
+  void _onQuadTapDown(TapDownDetails details) {
+    _model.selectedIndex.value = widget.index;
+    _moveTo(details.localPosition);
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _pointers[event.pointer] = event.localPosition;
+    if (_pointers.length == 2) {
+      _longPressTimer?.cancel();
+      _singleTapTimer?.cancel();
+      if (_dragging) {
+        _ffi?.inputModel.tapUp(MouseButtons.left);
+        _dragging = false;
+      }
+      _scrollAccum = 0;
+      return;
+    }
+    if (_pointers.length > 1) return;
+    _downPos = event.localPosition;
+    _downAt = DateTime.now();
+    _dragging = false;
+    _rightClicked = false;
+    _moveTo(event.localPosition);
+    _longPressTimer?.cancel();
+    _longPressTimer = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted || _dragging || _pointers.length != 1) return;
+      _rightClicked = true;
+      _ffi?.inputModel.tap(MouseButtons.right);
+    });
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    final previous = _pointers[event.pointer];
+    _pointers[event.pointer] = event.localPosition;
+    if (_pointers.length == 2 && previous != null) {
+      _scrollAccum += event.localPosition.dy - previous.dy;
+      while (_scrollAccum.abs() >= 24) {
+        final step = _scrollAccum > 0 ? 1 : -1;
+        _ffi?.inputModel.scroll(step);
+        _scrollAccum -= step * 24;
+      }
+      return;
+    }
+    if (_pointers.length != 1 || _rightClicked) return;
+    final down = _downPos;
+    if (down == null) return;
+    if (!_dragging && (event.localPosition - down).distance > 10) {
+      _longPressTimer?.cancel();
+      _singleTapTimer?.cancel();
+      _dragging = true;
+      _moveTo(down);
+      _ffi?.inputModel.tapDown(MouseButtons.left);
+    }
+    if (_dragging) _moveTo(event.localPosition);
+  }
+
+  void _onPointerUp(PointerEvent event) {
+    final wasSingle = _pointers.length == 1;
+    _pointers.remove(event.pointer);
+    _longPressTimer?.cancel();
+    if (!wasSingle) return;
+    if (_dragging) {
+      _moveTo(event.localPosition);
+      _ffi?.inputModel.tapUp(MouseButtons.left);
+      _dragging = false;
+    } else if (!_rightClicked) {
+      // Toque simples na tela cheia: espera 250 ms para ver se vem o
+      // segundo toque (dois toques = voltar ao quad). Se não vier,
+      // clica onde tocou.
+      final pos = event.localPosition;
+      if (_singleTapTimer?.isActive ?? false) {
+        _singleTapTimer?.cancel();
+        _model.focusedIndex.value = null;
+      } else {
+        _singleTapTimer = Timer(const Duration(milliseconds: 250), () {
+          if (!mounted) return;
+          _moveTo(pos);
+          _ffi?.inputModel.tap(MouseButtons.left);
+        });
+      }
+    }
+    _downPos = null;
+    _downAt = null;
+    _rightClicked = false;
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    _pointers.remove(event.pointer);
+    _longPressTimer?.cancel();
+    if (_dragging) {
+      _ffi?.inputModel.tapUp(MouseButtons.left);
+      _dragging = false;
+    }
+    _downPos = null;
+    _rightClicked = false;
+  }
+
+  // ------------------------------------------------------------------
+  // Teclado da tela cheia (mesmo truque da grade)
+  // ------------------------------------------------------------------
+
+  void _toggleKeyboard() {
+    if (_keyboardOpen) {
+      _closeKeyboard();
+    } else {
+      setState(() => _keyboardOpen = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _keyboardFocusNode.requestFocus();
+      });
+    }
+  }
+
+  void _closeKeyboard() {
+    if (!_keyboardOpen) return;
+    setState(() => _keyboardOpen = false);
+    _keyboardFocusNode.unfocus();
+  }
+
+  void _onKeyboardChanged(String newValue) {
+    if (_resettingText) return;
+    final ffi = _ffi;
+    if (ffi == null) return;
+    final input = ffi.inputModel;
+    if (newValue.length < _initText.length) {
+      for (var i = 0; i < _initText.length - newValue.length; i++) {
+        input.inputKey('VK_BACK');
+      }
+    } else if (newValue.length > _initText.length) {
+      for (final char in newValue.substring(_initText.length).split('')) {
+        if (char == '\n') {
+          input.inputKey('VK_RETURN');
+        } else if (char == ' ') {
+          input.inputKey('VK_SPACE');
+        } else {
+          input.inputKey(char);
+        }
+      }
+    }
+    _resettingText = true;
+    _textController.value = const TextEditingValue(
+      text: _initText,
+      selection: TextSelection.collapsed(offset: _initText.length),
+    );
+    _resettingText = false;
+  }
+
+  // ------------------------------------------------------------------
+  // Tela
+  // ------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final focused = _focused;
+      final selected = _selected;
+      return Container(
+        decoration: BoxDecoration(
+          color: Colors.black,
+          border: Border.all(
+            color: focused || selected
+                ? MyTheme.accent
+                : MyTheme.hudBorderCyan,
+            width: focused || selected ? 2.0 : 1.0,
+          ),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Column(
+          children: [
+            _buildMiniBar(focused),
+            Expanded(child: _buildBody(focused)),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _miniBarButton(IconData icon, String tooltip, VoidCallback onPressed) {
+    return IconButton(
+      icon: Icon(icon, size: 20, color: Colors.white70),
+      tooltip: tooltip,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+      onPressed: onPressed,
+    );
+  }
+
+  Widget _buildStatusDot() {
+    return Obx(() {
+      final Color color;
+      switch (_status.value) {
+        case DvrCellStatus.connected:
+          color = const Color.fromARGB(255, 50, 190, 166);
+          break;
+        case DvrCellStatus.connecting:
+          color = Colors.amber;
+          break;
+        case DvrCellStatus.noProgress:
+          color = const Color.fromARGB(255, 224, 79, 95);
+          break;
+        case DvrCellStatus.idle:
+          color = Colors.grey;
+          break;
+      }
+      return Container(
+        width: 10,
+        height: 10,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      );
+    });
+  }
+
+  Widget _buildMiniBar(bool focused) {
+    return Container(
+      color: MyTheme.hudPanel,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: Row(
+        children: [
+          if (focused)
+            _miniBarButton(
+              Icons.arrow_back,
+              'Voltar ao quad',
+              () => _model.focusedIndex.value = null,
+            ),
+          _buildStatusDot(),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              _spec.label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          Obx(() => _sessionTime.value.isEmpty
+              ? const SizedBox.shrink()
+              : Text(
+                  _sessionTime.value,
+                  style: TextStyle(color: Colors.grey[400], fontSize: 12),
+                )),
+          if (focused)
+            _miniBarButton(Icons.keyboard, 'Teclado', _toggleKeyboard)
+          else ...[
+            _miniBarButton(
+              Icons.swap_horiz,
+              'Trocar tela',
+              widget.onChangeSlot,
+            ),
+            _miniBarButton(
+              Icons.fullscreen,
+              'Tela cheia',
+              () => _model.focusedIndex.value = widget.index,
+            ),
+          ],
+          _miniBarButton(
+            Icons.close,
+            'Esvaziar quadrado',
+            () => _model.setSlot(widget.index, null),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(bool focused) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _bodySize = constraints.biggest;
+        return Obx(() {
+          if (_status.value == DvrCellStatus.noProgress) {
+            return _buildStateBody(
+              'Não conectou',
+              actionLabel: 'Tentar de novo',
+              onAction: () => _model.retrySlot(widget.index),
+            );
+          }
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              _buildImage(focused),
+              if (_status.value == DvrCellStatus.connecting ||
+                  _status.value == DvrCellStatus.idle)
+                _buildConnectingOverlay(),
+              if (focused && _keyboardOpen) _buildHiddenKeyboardField(),
+            ],
+          );
+        });
+      },
+    );
+  }
+
+  Widget _buildImage(bool focused) {
+    final ffi = _ffi;
+    if (ffi == null) return Container(color: Colors.black);
+    final image = AnimatedBuilder(
+      animation: ffi.imageModel,
+      builder: (context, _) => CustomPaint(
+        painter: _QuadImagePainter(image: ffi.imageModel.image),
+        size: Size.infinite,
+      ),
+    );
+    if (focused) {
+      return Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: _onPointerUp,
+        onPointerCancel: _onPointerCancel,
+        child: image,
+      );
+    }
+    // No quad: um toque seleciona e move o mouse do cliente; dois
+    // toques abrem em tela cheia. Não clica no cliente daqui.
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: _onQuadTapDown,
+      onDoubleTap: () => _model.focusedIndex.value = widget.index,
+      onLongPress: widget.onChangeSlot,
+      child: image,
+    );
+  }
+
+  Widget _buildConnectingOverlay() {
+    return Container(
+      color: Colors.black54,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: MyTheme.accent,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Conectando a ${_spec.label}…',
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHiddenKeyboardField() {
+    return Positioned(
+      left: 0,
+      bottom: 0,
+      width: 1,
+      height: 1,
+      child: TextField(
+        controller: _textController,
+        focusNode: _keyboardFocusNode,
+        maxLines: null,
+        keyboardType: TextInputType.multiline,
+        autocorrect: false,
+        onChanged: _onKeyboardChanged,
+      ),
+    );
+  }
+
+  Widget _buildStateBody(
+    String text, {
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    return Container(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const Center(
+            child: Opacity(
+              opacity: 0.15,
+              child: Image(
+                image: AssetImage('assets/icon.png'),
+                width: 96,
+                height: 96,
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _spec.label,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    text,
+                    style: TextStyle(color: Colors.grey[400], fontSize: 13),
+                    textAlign: TextAlign.center,
+                  ),
+                  if (actionLabel != null) ...[
+                    const SizedBox(height: 12),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: MyTheme.accent,
+                      ),
+                      onPressed: onAction,
+                      child: Text(
+                        actionLabel,
+                        style: const TextStyle(color: Colors.black),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Desenha a imagem remota encaixada (contain) no quadrado, igual à
+/// grade DVR.
+class _QuadImagePainter extends CustomPainter {
+  final ui.Image? image;
+
+  _QuadImagePainter({required this.image});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final img = image;
+    if (img == null || size.isEmpty) return;
+    final scale = math.min(size.width / img.width, size.height / img.height);
+    final w = img.width * scale;
+    final h = img.height * scale;
+    final dst = Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
+    final src = Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
+    canvas.drawImageRect(
+      img,
+      src,
+      dst,
+      Paint()..filterQuality = FilterQuality.medium,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_QuadImagePainter oldDelegate) =>
+      oldDelegate.image != image;
+}
