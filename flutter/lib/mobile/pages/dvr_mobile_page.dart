@@ -1,0 +1,332 @@
+// Caminho no repositório: flutter/lib/mobile/pages/dvr_mobile_page.dart
+// Painel DVR do MR Acesso Remoto — grade no celular (build 21).
+// NADA com o nome do aplicativo original aparece em nenhum texto visível
+// deste arquivo.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+
+import '../../common.dart';
+import '../../models/dvr_model.dart';
+import '../../update/mr_update.dart';
+import '../mr_keepalive.dart';
+import '../widgets/dvr_clients_sheet.dart';
+import '../widgets/dvr_mobile_cell.dart';
+
+/// Painel DVR no celular: grade 2x2 com até 4 clientes ao vivo.
+///
+/// Tocar num quadro abre ele em tela cheia sem reconectar (os outros
+/// continuam montados escondidos, sessão viva); voltar retorna à grade.
+/// O cadastro de clientes fica neste aparelho. Fechar o painel
+/// desconecta as sessões da grade.
+class DvrMobilePage extends StatefulWidget {
+  const DvrMobilePage({Key? key}) : super(key: key);
+
+  @override
+  State<DvrMobilePage> createState() => _DvrMobilePageState();
+}
+
+class _DvrMobilePageState extends State<DvrMobilePage> {
+  late final DvrModel _model;
+  final Map<String, GlobalKey> _cellKeys = {};
+  bool _loggingIn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _model = DvrModel();
+    _model.loadClients();
+    // Grade aberta segura o serviço de segundo plano (contagem de
+    // referência: fechar um quadro não mata o serviço dos outros) e
+    // avisa a atualização automática para não abrir o instalador no
+    // meio das sessões.
+    MrKeepalive.acquire(peerId: 'Painel DVR');
+    MrUpdateService.sessionStarted();
+  }
+
+  @override
+  void dispose() {
+    _model.disconnectAll();
+    MrKeepalive.release();
+    MrUpdateService.sessionEnded();
+    super.dispose();
+  }
+
+  /// "Logar todos" escalonado: monta um quadro por vez, com 1 segundo
+  /// de intervalo, para não empilhar diálogos de senha nem 4 conexões
+  /// no mesmo instante. Quem já está ao vivo não reinicia. No celular
+  /// são no máximo 4 ao vivo; o resto espera um quadro liberar.
+  Future<void> _logarTodos() async {
+    if (_loggingIn) return;
+    _loggingIn = true;
+    try {
+      final targets = _model.clients
+          .where((c) => c.selected && _model.cellConnected[c.id] != true)
+          .toList();
+      var live = _model.slots.where((s) => s.mounted).length;
+      var ficouDeFora = false;
+      for (final client in targets) {
+        if (!mounted) return;
+        final jaMontado =
+            _model.slots.any((s) => s.client.id == client.id && s.mounted);
+        if (!jaMontado && live >= DvrModel.maxLiveCellsMobile) {
+          ficouDeFora = true;
+          continue;
+        }
+        _model.connectClient(client);
+        if (!jaMontado) live++;
+        await Future.delayed(const Duration(seconds: 1));
+      }
+      if (ficouDeFora && mounted) {
+        showToast(
+            'No celular são ${DvrModel.maxLiveCellsMobile} clientes ao vivo por vez. Desconecte um para abrir outro.');
+      }
+    } finally {
+      _loggingIn = false;
+    }
+  }
+
+  Future<void> _confirmClose() async {
+    var close = true;
+    if (_model.connectedCount > 0) {
+      close = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('Fechar o painel DVR'),
+              content: const Text(
+                'Fechar o painel desconecta os clientes que estão ao vivo. '
+                'Fechar mesmo?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: const Text('Cancelar'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('Fechar'),
+                ),
+              ],
+            ),
+          ) ??
+          false;
+    }
+    if (!close || !mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return WillPopScope(
+      onWillPop: () async {
+        // Em tela cheia, o voltar do celular retorna à grade.
+        if (_model.focusedCellId.value != null) {
+          _model.focusedCellId.value = null;
+          return false;
+        }
+        await _confirmClose();
+        return false;
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: SafeArea(
+          child: Column(
+            children: [
+              _buildHeader(),
+              Expanded(child: _buildGrid()),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader() {
+    return Container(
+      color: Colors.black,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.asset(
+              'assets/icon.png',
+              height: 40,
+              width: 40,
+              fit: BoxFit.cover,
+            ),
+          ),
+          const SizedBox(width: 10),
+          const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'MR Acesso Remoto',
+                style: TextStyle(
+                  color: MyTheme.accent,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              Text(
+                'Painel DVR',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ],
+          ),
+          const Spacer(),
+          Obx(
+            () => Text(
+              '${_model.connectedCount} ao vivo',
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.people, color: Colors.white70),
+            tooltip: 'Clientes',
+            onPressed: () => DvrClientsSheet.show(context, _model),
+          ),
+          IconButton(
+            icon: const Icon(Icons.stop_circle_outlined, color: Colors.white70),
+            tooltip: 'Desconectar todos',
+            onPressed: _model.disconnectAll,
+          ),
+          IconButton(
+            icon: const Icon(Icons.close, color: Colors.white70),
+            tooltip: 'Fechar painel',
+            onPressed: _confirmClose,
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: MyTheme.accent,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+            onPressed: _logarTodos,
+            icon: const Icon(Icons.play_arrow, size: 18, color: Colors.black),
+            label: const Text(
+              'Logar todos',
+              style: TextStyle(color: Colors.black),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCell(DvrSlot slot) {
+    final key = _cellKeys.putIfAbsent(slot.client.id, () => GlobalKey());
+    return DvrMobileCell(
+      key: key,
+      client: slot.client,
+      slot: slot,
+      model: _model,
+    );
+  }
+
+  List<Widget> _spaced(List<Widget> children) {
+    final spaced = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) spaced.add(const SizedBox(width: 6, height: 6));
+      spaced.add(children[i]);
+    }
+    return spaced;
+  }
+
+  Widget _buildGrid() {
+    return Obx(() {
+      final slots = _model.slots;
+      final focusedId = _model.focusedCellId.value;
+      if (slots.isEmpty) return _buildEmptyState();
+      final visible = focusedId == null
+          ? slots
+          : slots.where((s) => s.client.id == focusedId).toList();
+      final hidden = focusedId == null
+          ? <DvrSlot>[]
+          : slots.where((s) => s.client.id != focusedId).toList();
+      // No celular a grade é 1 ou 2x2 (teto de 4 ao vivo).
+      final columns = visible.length <= 1 ? 1 : 2;
+      final rows = <Widget>[];
+      for (var r = 0; r < (visible.length / columns).ceil(); r++) {
+        final rowCells = <Widget>[];
+        for (var c = 0; c < columns; c++) {
+          final index = r * columns + c;
+          if (index >= visible.length) {
+            rowCells.add(const Expanded(child: SizedBox.shrink()));
+          } else {
+            rowCells.add(Expanded(child: _buildCell(visible[index])));
+          }
+        }
+        rows.add(Expanded(child: Row(children: _spaced(rowCells))));
+      }
+      return Padding(
+        padding: const EdgeInsets.all(6),
+        child: Stack(
+          children: [
+            Column(children: _spaced(rows)),
+            // Quadros escondidos continuam montados (sessão ao vivo)
+            // sem ocupar espaço: a volta da tela cheia é instantânea e
+            // ninguém reconecta. A GlobalKey preserva o estado.
+            ...hidden.map((s) => Offstage(child: _buildCell(s))),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _buildEmptyState() {
+    return Container(
+      color: Colors.black,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Image.asset(
+                'assets/icon.png',
+                width: 140,
+                height: 140,
+                fit: BoxFit.contain,
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Painel DVR',
+                style: TextStyle(
+                  color: MyTheme.accent,
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Nenhum cliente na grade.',
+                style: TextStyle(color: Colors.white70, fontSize: 14),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Toque em Clientes para cadastrar as lojas e depois em '
+                'Logar todos. No celular são até 4 imagens de uma vez.',
+                style: TextStyle(color: Colors.white70, fontSize: 14),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: MyTheme.accent,
+                ),
+                onPressed: () => DvrClientsSheet.show(context, _model),
+                icon: const Icon(Icons.people, color: Colors.black),
+                label: const Text(
+                  'Cadastrar clientes',
+                  style: TextStyle(color: Colors.black),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
