@@ -22,7 +22,9 @@ import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
+import '../../update/mr_update.dart';
 import '../../utils/image.dart';
+import '../mr_keepalive.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 
@@ -136,9 +138,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
     });
     WakelockManager.enable(_uniqueKey);
-    if (isAndroid) {
-      gFFI.invokeMethod("start_session_keepalive", {"peerId": widget.id});
-    }
+    MrKeepalive.acquire(peerId: widget.id);
+    MrUpdateService.sessionStarted();
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
     gFFI.inputModel.listenToMouse(true);
@@ -199,9 +200,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
     unawaited(bind.sessionClose(sessionId: sessionId));
-    if (isAndroid) {
-      gFFI.invokeMethod("stop_session_keepalive");
-    }
+    MrKeepalive.release();
+    MrUpdateService.sessionEnded();
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
