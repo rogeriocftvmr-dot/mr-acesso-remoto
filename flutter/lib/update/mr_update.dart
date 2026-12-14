@@ -1,15 +1,13 @@
-// MR Acesso Remoto — atualização dentro do app (build 17 Android / 11 Windows).
+// MR Acesso Remoto — atualização automática total (build 21).
 //
-// Na abertura, o app lê updates/version.json no repo público e compara o
-// número da build com o número desta instalação (mr_build_info.dart).
-// Se houver build nova: mostra o diálogo "Atualizar agora / Depois" e
-// acende o cartão na tela inicial do celular (slot _buildUpdateUI).
-// Sem rede, sem versão nova ou com o version.json quebrado: o app abre
-// normal, sem erro e sem aviso. Nada é baixado escondido: o download só
-// começa quando o técnico toca "Atualizar agora".
-//
-// Só Android e Windows. O arquivo usa dart:io — os workflows de build
-// desta entrega só compilam essas duas plataformas (ver RISCOS.md).
+// Regra: modificação nova entra sozinha. Com o programa aberto, ele
+// confere updates/version.json a cada 1 minuto (e ao abrir). Achou
+// build maior que a desta instalação: baixa sozinho e abre a
+// instalação sem perguntar nada. No Android o toque final de
+// confirmar é do sistema. Se houver sessão remota ativa, baixa mas só
+// abre o instalador quando a última sessão fechar — nunca derruba o
+// técnico no meio do atendimento. Sem rede ou com o version.json
+// quebrado: silêncio, tenta de novo no minuto seguinte.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -26,10 +24,6 @@ import 'mr_build_info.dart';
 /// Endereço da verdade da versão: arquivo no repo público, lido sem login.
 const String kMrVersionJsonUrl =
     'https://raw.githubusercontent.com/rogeriocftvmr-dot/mr-acesso-remoto/master/updates/version.json';
-
-/// Chave guardada com o número da build que o técnico dispensou ("Depois").
-/// O diálogo só volta a aparecer quando sair uma build maior que essa.
-const String kMrUpdateDismissedBuildKey = 'mr-update-dismissed-build';
 
 class MrUpdateInfo {
   final int build;
@@ -57,28 +51,47 @@ class MrUpdateInfo {
 class MrUpdateService {
   MrUpdateService._();
 
-  /// Última atualização encontrada (null = nenhuma). O diálogo da abertura
-  /// e o cartão da tela inicial leem daqui.
+  /// Última atualização encontrada (null = nenhuma). O cartão na tela
+  /// inicial do celular lê daqui.
   static final ValueNotifier<MrUpdateInfo?> latestUpdate =
       ValueNotifier<MrUpdateInfo?>(null);
 
-  /// O diálogo já foi mostrado nesta abertura (não insiste na mesma sessão).
-  static bool dialogShownThisSession = false;
+  /// Progresso do download automático (0.0 a 1.0).
+  static final ValueNotifier<double> downloadProgress =
+      ValueNotifier<double>(0);
 
-  /// Chamado na abertura (main.dart, runMainApp/runMobileApp). Não trava a
+  static Timer? _timer;
+  static int _activeSessions = 0;
+  static int _downloadingBuild = 0;
+  static int _downloadedBuild = 0;
+  static String? _downloadedPath;
+  static int _installerOpenedBuild = 0;
+
+  /// Chamado na abertura (main.dart). Confere já e depois a cada
+  /// 1 minuto, enquanto o programa estiver aberto. Não trava a
   /// abertura: roda em segundo plano e qualquer falha é silêncio.
   static void checkOnStartup() {
     if (!Platform.isAndroid && !Platform.isWindows) return;
-    _fetchLatest().then((info) {
+    if (_timer != null) return;
+    unawaited(_checkOnce());
+    _timer = Timer.periodic(const Duration(minutes: 1), (_) {
+      unawaited(_checkOnce());
+    });
+  }
+
+  static Future<void> _checkOnce() async {
+    try {
+      final info = await _fetchLatest();
       if (info == null) return;
       if (info.build <= MrBuildInfo.currentBuild) return;
       if (info.downloadUrl.isEmpty) return;
       // Acende o cartão na tela inicial do celular.
       stateGlobal.updateUrl.value = info.downloadUrl;
       latestUpdate.value = info;
-    }).catchError((_) {
-      // Sem rede ou version.json quebrado: abre normal, sem aviso.
-    });
+      await _maybeAutoInstall(info);
+    } catch (_) {
+      // Sem rede ou version.json quebrado: tenta no minuto seguinte.
+    }
   }
 
   static Future<MrUpdateInfo?> _fetchLatest() async {
@@ -94,49 +107,91 @@ class MrUpdateService {
     return MrUpdateInfo.fromJson(section);
   }
 
-  /// "Depois" já foi tocado para esta build? (só vale para o diálogo; o
-  /// cartão na tela inicial continua aparecendo).
-  static bool dismissedForBuild(int build) {
-    final dismissed = bind.mainGetOptionSync(key: kMrUpdateDismissedBuildKey);
-    return dismissed == build.toString();
+  /// A sessão única, a grade DVR e a sessão do PC avisam aqui quando
+  /// abrem e fecham. Com sessão ativa a atualização baixa, mas o
+  /// instalador só abre quando a última fechar.
+  static void sessionStarted() {
+    _activeSessions++;
   }
 
-  /// Diálogo da abertura: "Atualizar agora" ou "Depois".
-  static Future<void> showUpdateDialog(
-      BuildContext context, MrUpdateInfo info) async {
-    final sizeText = info.size > 0
-        ? ' (${(info.size / 1024 / 1024).toStringAsFixed(0)} MB)'
-        : '';
-    final update = await showDialog<bool>(
-      context: context,
-      barrierDismissible: true,
-      builder: (context) => AlertDialog(
-        title: const Text('Atualização disponível'),
-        content: Text(
-            'A versão nova do MR Acesso Remoto já está pronta$sizeText. Quer atualizar agora?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Depois'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: MyTheme.accent),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Atualizar agora',
-                style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-    if (update != true) {
-      await bind.mainSetOption(
-          key: kMrUpdateDismissedBuildKey, value: info.build.toString());
+  static void sessionEnded() {
+    if (_activeSessions > 0) _activeSessions--;
+    if (_activeSessions == 0) {
+      final info = latestUpdate.value;
+      if (info != null) unawaited(_maybeAutoInstall(info));
+    }
+  }
+
+  static bool get _hasActiveSession => _activeSessions > 0;
+
+  /// Baixa (se ainda não baixou esta build) e abre o instalador,
+  /// sozinho, quando não houver sessão ativa.
+  static Future<void> _maybeAutoInstall(MrUpdateInfo info) async {
+    if (_installerOpenedBuild == info.build) return;
+    final path = await _ensureDownloaded(info);
+    if (path == null) return; // falhou: tenta no minuto seguinte
+    if (_hasActiveSession) {
+      showToast(
+          'Atualização baixada. Ela instala sozinha ao fechar a sessão.');
       return;
     }
+    await _openInstaller(info, path);
+  }
+
+  /// Devolve o caminho do instalador já baixado, baixando se preciso.
+  /// O cache tem o número da build no nome: a mesma build nunca baixa
+  /// duas vezes, nem depois de fechar e abrir o programa.
+  static Future<String?> _ensureDownloaded(MrUpdateInfo info) async {
+    if (_downloadedBuild == info.build && _downloadedPath != null) {
+      return _downloadedPath;
+    }
+    if (_downloadingBuild == info.build) return null;
+    final ext = Platform.isAndroid ? 'apk' : 'msi';
+    final dir = Platform.isAndroid
+        ? await getTemporaryDirectory()
+        : Directory.systemTemp;
+    final path = '${dir.path}/mr-update-build${info.build}.$ext';
+    final file = File(path);
+    if (info.size > 0 &&
+        await file.exists() &&
+        await file.length() == info.size) {
+      _downloadedBuild = info.build;
+      _downloadedPath = path;
+      return path;
+    }
+    _downloadingBuild = info.build;
+    downloadProgress.value = 0;
+    showToast('Baixando atualização do MR Acesso Remoto…');
+    final downloaded =
+        await _downloadFile(info.downloadUrl, path, downloadProgress);
+    _downloadingBuild = 0;
+    if (downloaded == null) return null;
+    _downloadedBuild = info.build;
+    _downloadedPath = downloaded;
+    return downloaded;
+  }
+
+  static Future<void> _openInstaller(MrUpdateInfo info, String path) async {
+    // Marca antes de abrir: se a pessoa cancelar no Android, não
+    // reabre a cada minuto. Tenta de novo na próxima abertura do
+    // programa ou pelo cartão na tela inicial.
+    _installerOpenedBuild = info.build;
     if (Platform.isAndroid) {
-      await startAndroidUpdate(context, info);
+      final ok = await gFFI.invokeMethod('install_apk', path);
+      if (ok != true) {
+        final context = globalKey.currentContext;
+        if (context != null && context.mounted) {
+          await _showMessage(context,
+              'Para atualizar sozinho, permita "Instalar apps desconhecidos" para o MR Acesso Remoto nas Configurações do celular. Depois toque no cartão de atualização na tela inicial.');
+        }
+      }
     } else if (Platform.isWindows) {
-      await startWindowsUpdate(context, info);
+      // O instalador assume daqui: mostra o progresso e pede a
+      // permissão do Windows (UAC). O programa fecha para não travar
+      // os arquivos. O ID do PC vive fora do instalador e não muda.
+      await Process.start('msiexec', ['/i', path, '/passive']);
+      await Future.delayed(const Duration(seconds: 2));
+      exit(0);
     }
   }
 
@@ -214,16 +269,19 @@ class MrUpdateService {
     );
   }
 
-  /// Android: baixa o APK com progresso e abre o instalador do sistema.
-  /// Na primeira vez o Android pede para permitir "instalar apps
-  /// desconhecidos" — o usuário permite uma vez só.
+  /// Toque manual no cartão da tela inicial: força agora (reusa o
+  /// cache). Com sessão ativa não força — avisa e instala ao fechar.
   static Future<void> startAndroidUpdate(
       BuildContext context, MrUpdateInfo info) async {
-    final progress = ValueNotifier<double>(0);
-    final closeProgress = _showProgressDialog(context, progress);
-    final dir = await getTemporaryDirectory();
-    final path = await _downloadFile(
-        info.downloadUrl, '${dir.path}/mr-acesso-remoto-update.apk', progress);
+    if (_hasActiveSession) {
+      showToast(
+          'Atualização baixada. Ela instala sozinha ao fechar a sessão.');
+      unawaited(_ensureDownloaded(info));
+      return;
+    }
+    _installerOpenedBuild = 0;
+    final closeProgress = _showProgressDialog(context, downloadProgress);
+    final path = await _ensureDownloaded(info);
     closeProgress();
     if (path == null) {
       if (context.mounted) {
@@ -232,22 +290,21 @@ class MrUpdateService {
       }
       return;
     }
-    final ok = await gFFI.invokeMethod('install_apk', path);
-    if (ok != true && context.mounted) {
-      await _showMessage(context,
-          'Para instalar, permita "Instalar apps desconhecidos" para o MR Acesso Remoto nas Configurações do celular e toque em "Atualizar agora" de novo.');
-    }
+    await _openInstaller(info, path);
   }
 
-  /// Windows: baixa o MSI e roda o instalador por cima (sem desinstalar).
-  /// O ID do PC vive em %APPDATA%\RustDesk e o instalador não mexe nele.
-  /// O app fecha sozinho para o instalador trocar os arquivos em uso.
+  /// Toque manual no Windows (mesma regra: sem sessão ativa).
   static Future<void> startWindowsUpdate(
       BuildContext context, MrUpdateInfo info) async {
-    final progress = ValueNotifier<double>(0);
-    final closeProgress = _showProgressDialog(context, progress);
-    final path = await _downloadFile(info.downloadUrl,
-        '${Directory.systemTemp.path}\\mr-acesso-remoto-update.msi', progress);
+    if (_hasActiveSession) {
+      showToast(
+          'Atualização baixada. Ela instala sozinha ao fechar a sessão.');
+      unawaited(_ensureDownloaded(info));
+      return;
+    }
+    _installerOpenedBuild = 0;
+    final closeProgress = _showProgressDialog(context, downloadProgress);
+    final path = await _ensureDownloaded(info);
     closeProgress();
     if (path == null) {
       if (context.mounted) {
@@ -256,10 +313,6 @@ class MrUpdateService {
       }
       return;
     }
-    // O instalador assume daqui: mostra o progresso e pede a permissão
-    // do Windows (UAC). O app fecha para não travar os arquivos.
-    await Process.start('msiexec', ['/i', path, '/passive']);
-    await Future.delayed(const Duration(seconds: 2));
-    exit(0);
+    await _openInstaller(info, path);
   }
 }
