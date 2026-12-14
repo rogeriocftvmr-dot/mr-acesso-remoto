@@ -27,6 +27,7 @@ import '../../utils/image.dart';
 import '../mr_keepalive.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
+import 'quad_page.dart';
 
 final initText = '1' * 1024;
 
@@ -488,6 +489,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  /// Abre o quad de 4 telas por cima desta sessão. A sessão principal
+  /// continua viva por baixo; voltar do quad cai nela de novo.
+  void _openQuad() {
+    final pi = gFFI.ffiModel.pi;
+    final name = pi.hostname.isNotEmpty
+        ? pi.hostname
+        : (pi.username.isNotEmpty ? pi.username : widget.id);
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => QuadPage(
+          peerId: widget.id,
+          peerName: name,
+          displayCount: pi.displays.length,
+        ),
+      ),
+    );
+  }
+
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
       : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
@@ -637,7 +656,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       icon: Icon(Icons.tv),
                       onPressed: () {
                         setState(() => _showEdit = false);
-                        showOptions(context, widget.id, gFFI.dialogManager);
+                        showOptions(context, widget.id, gFFI.dialogManager,
+                            onOpenQuad: _openQuad);
+                      },
+                    ),
+                    IconButton(
+                      color: Colors.white,
+                      icon: Icon(Icons.grid_view),
+                      tooltip: 'Quad — 4 telas',
+                      onPressed: () {
+                        setState(() => _showEdit = false);
+                        _openQuad();
                       },
                     )
                   ] +
@@ -1306,7 +1335,8 @@ class CursorPaint extends StatelessWidget {
 }
 
 void showOptions(
-    BuildContext context, String id, OverlayDialogManager dialogManager) async {
+    BuildContext context, String id, OverlayDialogManager dialogManager,
+    {VoidCallback? onOpenQuad}) async {
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -1348,6 +1378,22 @@ void showOptions(
                           color:
                               i == cur ? numColorSelected : numColorUnselected,
                           fontWeight: FontWeight.bold))))));
+    }
+    if (onOpenQuad != null) {
+      children.add(InkWell(
+          onTap: () {
+            gFFI.dialogManager.dismissAll();
+            onOpenQuad();
+          },
+          child: Ink(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                  border: Border.all(color: MyTheme.accent),
+                  borderRadius: BorderRadius.circular(2)),
+              child: Center(
+                  child: Icon(Icons.grid_view,
+                      size: 22, color: MyTheme.accent)))));
     }
     displays.add(Padding(
         padding: const EdgeInsets.only(top: 8),
