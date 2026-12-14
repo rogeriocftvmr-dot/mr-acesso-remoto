@@ -17,6 +17,7 @@ import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../update/mr_update.dart';
+import 'dvr_mobile_page.dart';
 import 'home_page.dart';
 
 /// Connection page for connecting to a remote peer.
@@ -170,6 +171,42 @@ class _ConnectionPageState extends State<ConnectionPage> {
                 );
     }
   
+/// MR Acesso Remoto: entrada do painel DVR no celular (grade 2x2,
+  /// até 4 clientes ao vivo). Dourado, cor do DVR.
+  Widget _buildDvrButton() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: SizedBox(
+        width: double.infinity,
+        height: 52,
+        child: ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: MyTheme.accent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(13),
+            ),
+          ),
+          onPressed: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (context) => const DvrMobilePage(),
+              ),
+            );
+          },
+          icon: const Icon(Icons.grid_view, color: Colors.black),
+          label: const Text(
+            'Painel DVR — 4 clientes de uma vez',
+            style: TextStyle(
+              color: Colors.black,
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
@@ -375,6 +412,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
     );
     final child = Column(children: [
       if (isAndroid) _buildMrHeader(),
+      if (isAndroid) _buildDvrButton(),
       if (isWebDesktop)
         getConnectionPageTitle(context, true)
             .marginOnly(bottom: 10, top: 15, left: 12),
