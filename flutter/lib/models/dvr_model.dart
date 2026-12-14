@@ -2,6 +2,8 @@
 // Painel DVR do MR Acesso Remoto — fase 1.
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
+import 'dart:io';
+
 import 'package:get/get.dart';
 
 import 'dvr_client_registry.dart';
@@ -48,6 +50,12 @@ class DvrSlot {
 }
 
 class DvrModel {
+  /// Teto de sessões ao vivo no celular (grade 2x2). No PC o teto
+  /// continua sendo o do cadastro (8, pronto para 16).
+  static const int maxLiveCellsMobile = 4;
+
+  static bool get _isMobile => Platform.isAndroid || Platform.isIOS;
+
   final DvrClientRegistry registry = DvrClientRegistry();
 
   /// Clientes cadastrados (a lista do registro).
@@ -117,8 +125,17 @@ class DvrModel {
   }
 
   /// Monta (ou remonta) a sessão do cliente na grade.
-  void connectClient(DvrClient client) {
+  /// No celular, se já há [maxLiveCellsMobile] quadros montados e este
+  /// não é um deles, não monta e devolve false (o resto espera um
+  /// quadro liberar). Remontar um quadro já montado ("Tentar de novo")
+  /// sempre pode.
+  bool connectClient(DvrClient client) {
     final index = slots.indexWhere((s) => s.client.id == client.id);
+    final jaMontado = index >= 0 && slots[index].mounted;
+    if (_isMobile && !jaMontado) {
+      final live = slots.where((s) => s.mounted).length;
+      if (live >= maxLiveCellsMobile) return false;
+    }
     final now = DateTime.now();
     if (index < 0) {
       slots.add(DvrSlot(
@@ -134,15 +151,18 @@ class DvrModel {
         startedAt: now,
       );
     }
+    return true;
   }
 
   /// "Logar todos": monta a sessão de cada cliente marcado que ainda não
-  /// está ao vivo. Quem já está ao vivo não reinicia.
+  /// está ao vivo. Quem já está ao vivo não reinicia. No celular para
+  /// no teto de [maxLiveCellsMobile] (o "Logar todos" da tela do
+  /// celular é escalonado e avisa quem ficou de fora).
   void connectSelected() {
     for (final client in clients) {
       if (!client.selected) continue;
       if (cellConnected[client.id] == true) continue;
-      connectClient(client);
+      if (!connectClient(client)) break;
     }
   }
 
