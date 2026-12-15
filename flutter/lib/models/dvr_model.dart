@@ -86,10 +86,30 @@ class DvrModel {
 
   Future<void> loadClients() async {
     clients.value = await registry.load();
+    if (_isMobile) {
+      // No celular todo cliente cadastrado tem um lugar na grade desde
+      // o início (desconectado, com botão Conectar): quem passa do
+      // teto de 4 espera visível, não some da tela. Sessões já
+      // montadas não são tocadas.
+      for (final client in clients) {
+        if (!slots.any((s) => s.client.id == client.id)) {
+          slots.add(DvrSlot(client: client));
+        }
+      }
+    }
   }
 
   Future<void> addClient(DvrClient client) async {
     clients.value = await registry.add(client);
+    if (_isMobile && clients.any((c) => c.id == client.id)) {
+      // Cadastrou, entra sozinho (regra do Rogério, build 23): monta a
+      // sessão na hora, respeitando o teto de 4 ao vivo. Se o teto
+      // estiver cheio, fica o lugar na grade com botão Conectar.
+      if (!slots.any((s) => s.client.id == client.id)) {
+        slots.add(DvrSlot(client: client));
+      }
+      if (client.selected) connectClient(client);
+    }
   }
 
   Future<void> updateClient(DvrClient client) async {
@@ -116,6 +136,9 @@ class DvrModel {
     final index = clients.indexWhere((c) => c.id == id);
     if (index < 0) return;
     clients[index] = clients[index].copyWith(selected: value);
+    // A marcação fica guardada: reabrir o painel não religa sozinho
+    // quem o técnico desmarcou (antes só vivia na memória).
+    registry.update(clients[index]);
   }
 
   void selectAll(bool value) {
