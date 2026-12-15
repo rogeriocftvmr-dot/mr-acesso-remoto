@@ -31,12 +31,18 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
   late final DvrModel _model;
   final Map<String, GlobalKey> _cellKeys = {};
   bool _loggingIn = false;
+  bool _loginPendente = false;
 
   @override
   void initState() {
     super.initState();
     _model = DvrModel();
-    _model.loadClients();
+    // Abriu o painel, os clientes marcados entram sozinhos (build 23):
+    // ninguém precisa apertar "Logar todos". O botão continua como
+    // reforço manual para quem ficou de fora ou falhou.
+    _model.loadClients().then((_) {
+      if (mounted) _logarTodos();
+    });
     // Grade aberta segura o serviço de segundo plano (contagem de
     // referência: fechar um quadro não mata o serviço dos outros) e
     // avisa a atualização automática para não abrir o instalador no
@@ -58,7 +64,13 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
   /// no mesmo instante. Quem já está ao vivo não reinicia. No celular
   /// são no máximo 4 ao vivo; o resto espera um quadro liberar.
   Future<void> _logarTodos() async {
-    if (_loggingIn) return;
+    if (_loggingIn) {
+      // Pedido durante um login em andamento (ex.: cadastrou cliente
+      // com a grade abrindo): roda de novo ao terminar, sem perder o
+      // pedido.
+      _loginPendente = true;
+      return;
+    }
     _loggingIn = true;
     try {
       final targets = _model.clients
@@ -74,6 +86,19 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
           ficouDeFora = true;
           continue;
         }
+        if (jaMontado) {
+          // Já montado e ainda conectando: NÃO reinicia (antes o
+          // "Logar todos" derrubava quem estava no meio da conexão).
+          // Só tenta de novo quem passou de 30 s sem imagem, igual ao
+          // botão "Tentar de novo" do quadro.
+          final slot =
+              _model.slots.firstWhere((s) => s.client.id == client.id);
+          final startedAt = slot.startedAt;
+          final travado = startedAt != null &&
+              DateTime.now().difference(startedAt) >
+                  const Duration(seconds: 30);
+          if (!travado) continue;
+        }
         _model.connectClient(client);
         if (!jaMontado) live++;
         await Future.delayed(const Duration(seconds: 1));
@@ -84,6 +109,10 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
       }
     } finally {
       _loggingIn = false;
+      if (_loginPendente && mounted) {
+        _loginPendente = false;
+        _logarTodos();
+      }
     }
   }
 
@@ -198,17 +227,13 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
             tooltip: 'Fechar painel',
             onPressed: _confirmClose,
           ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: MyTheme.accent,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-            ),
+          // Só o ícone: com o texto "Logar todos" o cabeçalho estourava
+          // a largura do celular em pé. Como agora entra sozinho, o
+          // botão é reforço manual.
+          IconButton(
+            icon: const Icon(Icons.play_circle_fill, color: MyTheme.accent),
+            tooltip: 'Logar todos',
             onPressed: _logarTodos,
-            icon: const Icon(Icons.play_arrow, size: 18, color: Colors.black),
-            label: const Text(
-              'Logar todos',
-              style: TextStyle(color: Colors.black),
-            ),
           ),
         ],
       ),
@@ -306,8 +331,8 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Toque em Clientes para cadastrar as lojas e depois em '
-                'Logar todos. No celular são até 4 imagens de uma vez.',
+                'Toque em Cadastrar clientes: cadastrou, entra sozinho. '
+                'No celular são até 4 imagens de uma vez.',
                 style: TextStyle(color: Colors.white70, fontSize: 14),
                 textAlign: TextAlign.center,
               ),
