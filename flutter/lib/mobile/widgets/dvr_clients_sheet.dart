@@ -118,10 +118,26 @@ class _DvrClientsSheetState extends State<DvrClientsSheet> {
       note: note,
       technicianPhone: technicianPhone,
       useSavedPassword: _useSavedPassword,
-      selected: true,
+      // Editar não remarca quem estava desmarcado; cliente novo já
+      // nasce marcado e entra sozinho na grade (build 23).
+      selected: _editingId == null
+          ? true
+          : _model.clients
+              .firstWhere((c) => c.id == _editingId,
+                  orElse: () => DvrClient(id: id, name: name))
+              .selected,
     );
     if (_editingId == null) {
       await _model.addClient(client);
+      // Cadastrou, entra sozinho; se a grade já tem 4 ao vivo, avisa
+      // que este espera um quadro liberar (fica na grade, botão
+      // Conectar).
+      final entrou = _model.slots
+          .any((slot) => slot.client.id == client.id && slot.mounted);
+      if (!entrou) {
+        showToast(
+            'Cliente cadastrado. A grade já tem 4 ao vivo: ele entra quando um quadro liberar.');
+      }
     } else {
       await _model.updateClient(client);
     }
@@ -326,26 +342,10 @@ class _DvrClientsSheetState extends State<DvrClientsSheet> {
             ),
             keyboardType: TextInputType.phone,
           ),
-          CheckboxListTile(
-            title: const Text(
-              'Usar senha guardada',
-              style: TextStyle(color: Colors.white),
-            ),
-            subtitle: const Text(
-              'Na primeira conexão a senha é pedida uma vez no quadro.',
-              style: TextStyle(color: Colors.white70),
-            ),
-            value: _useSavedPassword,
-            activeColor: MyTheme.accent,
-            checkColor: Colors.black,
-            onChanged: (value) {
-              if (value != null) {
-                setState(() => _useSavedPassword = value);
-              }
-            },
-            controlAffinity: ListTileControlAffinity.leading,
-            contentPadding: EdgeInsets.zero,
-          ),
+          // Sem caixa "usar senha guardada": ela não tinha efeito
+          // nenhum (a senha guardada sempre é tentada primeiro) e
+          // controle que não faz nada confunde. Na primeira conexão a
+          // senha é pedida uma vez no quadro e fica guardada.
           if (_error != null)
             Align(
               alignment: Alignment.centerLeft,
