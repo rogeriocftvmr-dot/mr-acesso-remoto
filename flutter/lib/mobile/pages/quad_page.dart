@@ -53,6 +53,11 @@ class QuadPage extends StatefulWidget {
 class _QuadPageState extends State<QuadPage> {
   final QuadModel _model = QuadModel();
 
+  /// Valor anterior da sincronização de área de transferência, para
+  /// devolver como estava ao fechar o quad (não fica ligada para
+  /// sempre sem o técnico saber).
+  String? _clipboardSyncAnterior;
+
   /// Chave global por quadrado: é ela que faz a célula (e a sessão
   /// dela) sobreviver à ida e volta entre quad e tela cheia, sem
   /// reconectar. Trocar cliente/monitor ou "Tentar de novo" muda a
@@ -78,6 +83,8 @@ class _QuadPageState extends State<QuadPage> {
     MrKeepalive.acquire(peerId: 'Quad');
     MrUpdateService.sessionStarted();
     // Copiar numa tela e colar na outra.
+    _clipboardSyncAnterior =
+        bind.mainGetOptionSync(key: kOptionAllowSyncClipboardBetweenSessions);
     unawaited(bind.mainSetOption(
       key: kOptionAllowSyncClipboardBetweenSessions,
       value: 'Y',
@@ -88,6 +95,13 @@ class _QuadPageState extends State<QuadPage> {
   void dispose() {
     MrKeepalive.release();
     MrUpdateService.sessionEnded();
+    final anterior = _clipboardSyncAnterior;
+    if (anterior != null && anterior != 'Y') {
+      unawaited(bind.mainSetOption(
+        key: kOptionAllowSyncClipboardBetweenSessions,
+        value: anterior,
+      ));
+    }
     super.dispose();
   }
 
@@ -269,7 +283,18 @@ class _QuadPageState extends State<QuadPage> {
         return StatefulBuilder(
           builder: (sheetContext, setSheetState) {
             void choose(QuadSlotSpec spec) {
-              _model.setSlot(index, spec.copyWith(displayIndex: monitor));
+              final chosen = spec.copyWith(displayIndex: monitor);
+              final duplicado = _model.slots.asMap().entries.any((e) =>
+                  e.key != index &&
+                  e.value != null &&
+                  e.value!.peerId == chosen.peerId &&
+                  e.value!.displayIndex == chosen.displayIndex);
+              if (duplicado) {
+                showToast(
+                    'Essa tela já está em outro quadrado. Escolha outro monitor ou outro cliente.');
+                return;
+              }
+              _model.setSlot(index, chosen);
               Navigator.of(sheetContext).pop();
             }
 
@@ -344,7 +369,7 @@ class _QuadPageState extends State<QuadPage> {
                               style: const TextStyle(color: Colors.white),
                             ),
                             subtitle: Text(
-                              client.id,
+                              client.displayId,
                               style: const TextStyle(color: Colors.white54),
                             ),
                             onTap: () => choose(QuadSlotSpec(
@@ -386,11 +411,17 @@ class _QuadPageState extends State<QuadPage> {
                           onPressed: () {
                             final id = idController.text
                                 .replaceAll(RegExp(r'\D'), '');
-                            if (id.isEmpty) return;
+                            if (!DvrClientRegistry.isValidId(id)) {
+                              showToast(
+                                  'O ID tem 9 dígitos (ex.: 36 569 852).');
+                              return;
+                            }
                             final name = nameController.text.trim();
                             choose(QuadSlotSpec(
                               peerId: id,
-                              peerName: name.isEmpty ? id : name,
+                              peerName: name.isEmpty
+                                  ? DvrClientRegistry.formatId(id)
+                                  : name,
                             ));
                           },
                           child: const Text(
