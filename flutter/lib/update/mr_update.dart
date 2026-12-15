@@ -66,6 +66,8 @@ class MrUpdateService {
   static int _downloadedBuild = 0;
   static String? _downloadedPath;
   static int _installerOpenedBuild = 0;
+  static int _toastShownBuild = 0;
+  static bool _checking = false;
 
   /// Chamado na abertura (main.dart). Confere já e depois a cada
   /// 1 minuto, enquanto o programa estiver aberto. Não trava a
@@ -80,6 +82,8 @@ class MrUpdateService {
   }
 
   static Future<void> _checkOnce() async {
+    if (_checking) return;
+    _checking = true;
     try {
       final info = await _fetchLatest();
       if (info == null) return;
@@ -91,13 +95,21 @@ class MrUpdateService {
       await _maybeAutoInstall(info);
     } catch (_) {
       // Sem rede ou version.json quebrado: tenta no minuto seguinte.
+    } finally {
+      _checking = false;
     }
   }
 
   static Future<MrUpdateInfo?> _fetchLatest() async {
-    final res = await http
-        .get(Uri.parse(kMrVersionJsonUrl))
-        .timeout(const Duration(seconds: 10));
+    // Anti-cache: sem isto o CDN do GitHub pode segurar o
+    // version.json velho por até 5 minutos e a build nova demora a
+    // aparecer, mesmo conferindo a cada 1 minuto.
+    final url = Uri.parse(kMrVersionJsonUrl).replace(queryParameters: {
+      't': '${DateTime.now().millisecondsSinceEpoch ~/ 60000}',
+    });
+    final res = await http.get(url, headers: {
+      'Cache-Control': 'no-cache',
+    }).timeout(const Duration(seconds: 10));
     if (res.statusCode != 200) return null;
     final data = jsonDecode(res.body);
     if (data is! Map<String, dynamic>) return null;
@@ -131,8 +143,12 @@ class MrUpdateService {
     final path = await _ensureDownloaded(info);
     if (path == null) return; // falhou: tenta no minuto seguinte
     if (_hasActiveSession) {
-      showToast(
-          'Atualização baixada. Ela instala sozinha ao fechar a sessão.');
+      // Avisa uma vez por build, não a cada minuto da sessão.
+      if (_toastShownBuild != info.build) {
+        _toastShownBuild = info.build;
+        showToast(
+            'Atualização baixada. Ela instala sozinha ao fechar a sessão.');
+      }
       return;
     }
     await _openInstaller(info, path);
@@ -162,8 +178,9 @@ class MrUpdateService {
     _downloadingBuild = info.build;
     downloadProgress.value = 0;
     showToast('Baixando atualização do MR Acesso Remoto…');
-    final downloaded =
-        await _downloadFile(info.downloadUrl, path, downloadProgress);
+    final downloaded = await _downloadFile(
+        info.downloadUrl, path, downloadProgress,
+        expectedSize: info.size);
     _downloadingBuild = 0;
     if (downloaded == null) return null;
     _downloadedBuild = info.build;
@@ -200,8 +217,9 @@ class MrUpdateService {
   static Future<String?> _downloadFile(
     String url,
     String savePath,
-    ValueNotifier<double> progress,
-  ) async {
+    ValueNotifier<double> progress, {
+    int expectedSize = 0,
+  }) async {
     try {
       final request = await HttpClient().getUrl(Uri.parse(url));
       final response = await request.close();
@@ -216,6 +234,16 @@ class MrUpdateService {
         if (total > 0) progress.value = received / total;
       }
       await sink.close();
+      // Download cortado no meio não vira instalador: confere o
+      // tamanho anunciado, apaga o pedaço e tenta no minuto seguinte
+      // (antes o arquivo incompleto era aceito e o instalador
+      // falhava sem nova tentativa automática).
+      if (expectedSize > 0 && received != expectedSize) {
+        try {
+          await file.delete();
+        } catch (_) {}
+        return null;
+      }
       return file.path;
     } catch (_) {
       return null;
