@@ -413,7 +413,7 @@ class _QuadPageState extends State<QuadPage> {
                                 .replaceAll(RegExp(r'\D'), '');
                             if (!DvrClientRegistry.isValidId(id)) {
                               showToast(
-                                  'O ID tem 9 dígitos (ex.: 36 569 852).');
+                                  'Confira o ID: só números, sem zero na frente (ex.: 36 569 852).');
                               return;
                             }
                             final name = nameController.text.trim();
