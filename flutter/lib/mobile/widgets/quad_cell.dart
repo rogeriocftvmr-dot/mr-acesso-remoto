@@ -275,6 +275,7 @@ class _QuadCellState extends State<QuadCell> {
     _cellError.value = null;
     _wrongPassword = false;
     ffi.ffiModel.mrCellMsgBoxHandler = _handleCellMsgBox;
+    ffi.ffiModel.mrFixedDisplay = true; // build 25: quadrado fixo
     ffi.ffiModel.updateEventListener(ffi.sessionId, _spec.peerId);
     ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       if (!mounted || _ffi != ffi) return;
@@ -319,7 +320,10 @@ class _QuadCellState extends State<QuadCell> {
     final target = wanted < pi.displays.length
         ? wanted
         : pi.displays.length - 1;
-    _displayRequested = true;
+    // Build 25: só marca como pedido depois da primeira imagem. Pedir
+    // o monitor antes do login terminar pode ser descartado pelo
+    // cliente e o quadrado ficava sem a tela dele para sempre.
+    if (_firstImageAt != null) _displayRequested = true;
     openMonitorInTheSameTab(target, ffi, pi, recordSelection: false);
   }
 
