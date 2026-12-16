@@ -13,12 +13,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../common.dart';
 import '../models/platform_model.dart';
 import '../models/state_model.dart';
+import '../utils/multi_window_manager.dart';
 import 'mr_build_info.dart';
 
 /// Endereço da verdade da versão: arquivo no repo público, lido sem login.
@@ -31,11 +33,16 @@ class MrUpdateInfo {
   final String downloadUrl;
   final int size;
 
+  /// SHA-256 do instalador (hex), do version.json. Vazio = sem
+  /// conferência (versões antigas do arquivo).
+  final String sha256;
+
   const MrUpdateInfo({
     required this.build,
     required this.versionName,
     required this.downloadUrl,
     required this.size,
+    this.sha256 = '',
   });
 
   factory MrUpdateInfo.fromJson(Map<String, dynamic> json) {
@@ -44,6 +51,7 @@ class MrUpdateInfo {
       versionName: (json['versionName'] ?? json['version'] ?? '') as String,
       downloadUrl: (json['apkUrl'] ?? json['msiUrl'] ?? '') as String,
       size: (json['size'] as num?)?.toInt() ?? 0,
+      sha256: (json['sha256'] ?? '') as String,
     );
   }
 }
@@ -136,13 +144,32 @@ class MrUpdateService {
 
   static bool get _hasActiveSession => _activeSessions > 0;
 
+  /// No PC o contador estático não enxerga as outras janelas: sessão
+  /// remota e Painel DVR são subjanelas, e quem recebe suporte é o
+  /// processo do servidor (video_conn_count). A janela principal
+  /// pergunta aos dois antes de abrir o instalador.
+  static Future<bool> _hasActiveSessionWindows() async {
+    if (_activeSessions > 0) return true;
+    if (rustDeskWinManager.hasActiveSubWindows) return true;
+    try {
+      final status =
+          jsonDecode(await bind.mainGetConnectStatus())
+              as Map<String, dynamic>;
+      return (status['video_conn_count'] as int? ?? 0) > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Baixa (se ainda não baixou esta build) e abre o instalador,
   /// sozinho, quando não houver sessão ativa.
   static Future<void> _maybeAutoInstall(MrUpdateInfo info) async {
     if (_installerOpenedBuild == info.build) return;
     final path = await _ensureDownloaded(info);
     if (path == null) return; // falhou: tenta no minuto seguinte
-    if (_hasActiveSession) {
+    if (Platform.isWindows
+        ? await _hasActiveSessionWindows()
+        : _hasActiveSession) {
       // Avisa uma vez por build, não a cada minuto da sessão.
       if (_toastShownBuild != info.build) {
         _toastShownBuild = info.build;
@@ -170,7 +197,8 @@ class MrUpdateService {
     final file = File(path);
     if (info.size > 0 &&
         await file.exists() &&
-        await file.length() == info.size) {
+        await file.length() == info.size &&
+        await _sha256Ok(file, info.sha256)) {
       _downloadedBuild = info.build;
       _downloadedPath = path;
       return path;
@@ -180,7 +208,7 @@ class MrUpdateService {
     showToast('Baixando atualização do MR Acesso Remoto…');
     final downloaded = await _downloadFile(
         info.downloadUrl, path, downloadProgress,
-        expectedSize: info.size);
+        expectedSize: info.size, expectedSha256: info.sha256);
     _downloadingBuild = 0;
     if (downloaded == null) return null;
     _downloadedBuild = info.build;
@@ -206,7 +234,23 @@ class MrUpdateService {
       // O instalador assume daqui: mostra o progresso e pede a
       // permissão do Windows (UAC). O programa fecha para não travar
       // os arquivos. O ID do PC vive fora do instalador e não muda.
-      await Process.start('msiexec', ['/i', path, '/passive']);
+      final msi = await Process.start(
+          'msiexec', ['/i', path, '/passive', '/norestart']);
+      // Reabre o programa quando o instalador terminar — inclusive se
+      // a pessoa cancelar a permissão do Windows (UAC): nesse caso
+      // reabre a versão atual, sem deixar o PC sem o programa.
+      final exe = Platform.resolvedExecutable.replaceAll("'", "''");
+      await Process.start(
+        'powershell',
+        [
+          '-NoProfile',
+          '-WindowStyle', 'Hidden',
+          '-Command',
+          'Wait-Process -Id ${msi.pid} -ErrorAction SilentlyContinue; '
+              "Start-Process '$exe'",
+        ],
+        mode: ProcessStartMode.detached,
+      );
       await Future.delayed(const Duration(seconds: 2));
       exit(0);
     }
@@ -214,38 +258,60 @@ class MrUpdateService {
 
   /// Baixa um arquivo com progresso (0.0 a 1.0). Devolve o caminho do
   /// arquivo, ou null se falhar.
+  /// Confere o SHA-256 do arquivo contra o do version.json.
+  /// Esperado vazio = sem conferência (aceita).
+  static Future<bool> _sha256Ok(File file, String expected) async {
+    final want = expected.trim().toLowerCase();
+    if (want.isEmpty) return true;
+    try {
+      final digest = await sha256.bind(file.openRead()).first;
+      return digest.toString() == want;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<String?> _downloadFile(
     String url,
     String savePath,
     ValueNotifier<double> progress, {
     int expectedSize = 0,
+    String expectedSha256 = '',
   }) async {
+    // Baixa para ".part": só vira instalador depois de conferir
+    // tamanho e SHA-256. Download cortado ou trocado não fica no
+    // cache como se estivesse bom.
+    final partFile = File('$savePath.part');
     try {
       final request = await HttpClient().getUrl(Uri.parse(url));
       final response = await request.close();
       if (response.statusCode != 200) return null;
       final total = response.contentLength;
       var received = 0;
-      final file = File(savePath);
-      final sink = file.openWrite();
+      final sink = partFile.openWrite();
       await for (final chunk in response) {
         received += chunk.length;
         sink.add(chunk);
         if (total > 0) progress.value = received / total;
       }
       await sink.close();
-      // Download cortado no meio não vira instalador: confere o
-      // tamanho anunciado, apaga o pedaço e tenta no minuto seguinte
-      // (antes o arquivo incompleto era aceito e o instalador
-      // falhava sem nova tentativa automática).
-      if (expectedSize > 0 && received != expectedSize) {
+      if ((expectedSize > 0 && received != expectedSize) ||
+          !await _sha256Ok(partFile, expectedSha256)) {
         try {
-          await file.delete();
+          await partFile.delete();
         } catch (_) {}
         return null;
       }
+      final file = File(savePath);
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+      await partFile.rename(savePath);
       return file.path;
     } catch (_) {
+      try {
+        if (await partFile.exists()) await partFile.delete();
+      } catch (_) {}
       return null;
     }
   }
@@ -324,7 +390,7 @@ class MrUpdateService {
   /// Toque manual no Windows (mesma regra: sem sessão ativa).
   static Future<void> startWindowsUpdate(
       BuildContext context, MrUpdateInfo info) async {
-    if (_hasActiveSession) {
+    if (await _hasActiveSessionWindows()) {
       showToast(
           'Atualização baixada. Ela instala sozinha ao fechar a sessão.');
       unawaited(_ensureDownloaded(info));
