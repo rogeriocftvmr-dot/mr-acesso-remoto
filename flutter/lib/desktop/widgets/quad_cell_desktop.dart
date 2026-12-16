@@ -37,7 +37,8 @@ import '../../consts.dart';
 import '../../models/dvr_model.dart';
 import '../../models/model.dart';
 import '../../models/quad_model.dart';
-import '../pages/remote_page.dart';
+import 'package:flutter_hbb/desktop/pages/remote_page.dart'
+    as desktop_remote;
 import '../widgets/remote_toolbar.dart';
 
 class QuadCellDesktop extends StatefulWidget {
@@ -114,7 +115,7 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   void _bindFfi() {
     if (_ffi != null) return;
     final pageWidget = _remotePageKey.currentWidget;
-    if (pageWidget is! RemotePage) return;
+    if (pageWidget is! desktop_remote.RemotePage) return;
     final ffi = pageWidget.ffi;
     _ffi = ffi;
     // Quadrado fixo: nunca segue cursor/janela do cliente para outro
@@ -335,7 +336,7 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
 
   Widget _buildRemotePage() {
     WidgetsBinding.instance.addPostFrameCallback((_) => _bindFfi());
-    return RemotePage(
+    return desktop_remote.RemotePage(
       key: _remotePageKey,
       id: _spec.peerId,
       // Nasce já no monitor deste quadrado.
