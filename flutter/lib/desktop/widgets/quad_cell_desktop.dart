@@ -1,0 +1,348 @@
+// Caminho no repositório: flutter/lib/desktop/widgets/quad_cell_desktop.dart
+// Quad 2x2 do PC — MR Acesso Remoto (preparado em 16/12/2026, sem publicar).
+// NADA com o nome do aplicativo original aparece em nenhum texto visível
+// deste arquivo.
+//
+// Um quadrado do quad fixo 2x2 do PC. É o irmão desktop do quad do
+// celular (mobile/widgets/quad_cell.dart) e reaproveita a receita do
+// quadro da grade DVR (desktop/widgets/dvr_cell.dart): RemotePage
+// embutido com sessão própria, mini-barra, som segue o mouse, 2 cliques
+// amplia/volta sem reconectar (quem preserva a sessão é a GlobalKey na
+// página + Offstage nos quadrados escondidos, igual ao Painel DVR).
+//
+// Diferenças para o DvrCell (por isso arquivo novo, e não reuso direto):
+// - o quadrado é um QuadSlotSpec (cliente + MONITOR), não um cliente do
+//   cadastro: o mesmo cliente pode ocupar 2-3 quadrados, um por monitor.
+//   No DvrModel a chave do quadro é o ID do cliente — monitores do mesmo
+//   cliente colidiriam. Aqui a chave é o índice do quadrado.
+// - a sessão nasce já no monitor do quadrado (RemotePage(display: ...))
+//   e com mrFixedDisplay ligado: nunca segue cursor/janela do cliente
+//   para outro monitor (mesma trava da build 25 no celular; o DvrCell
+//   do PC ainda não liga essa trava — ver patch-09).
+// - imagem contain sem esticar: o estilo "adaptive" do núcleo escala
+//   mantendo a proporção (letterbox). Quadrado não força estilo novo;
+//   se o técnico tiver "original" gravado para aquele cliente, o teste
+//   no PC real decide se força adaptive aqui (ver patch-09).
+// - mouse preso no quadrado: eventos fora do quadrado não chegam a esta
+//   sessão (Listener do próprio RemotePage); durante arrasto com botão
+//   apertado, a posição é presa na borda do monitor pelo clamp do
+//   patch-09 (input_model.dart, sessões mrFixedDisplay).
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+
+import '../../common.dart';
+import '../../consts.dart';
+import '../../models/dvr_model.dart';
+import '../../models/model.dart';
+import '../../models/quad_model.dart';
+import '../pages/remote_page.dart';
+import '../widgets/remote_toolbar.dart';
+
+class QuadCellDesktop extends StatefulWidget {
+  final int index;
+  final QuadSlotSpec spec;
+  final QuadModel model;
+
+  /// Toque no botão "trocar" da mini-barra (abre a folha de escolha).
+  final VoidCallback onChange;
+
+  const QuadCellDesktop({
+    Key? key,
+    required this.index,
+    required this.spec,
+    required this.model,
+    required this.onChange,
+  }) : super(key: key);
+
+  @override
+  State<QuadCellDesktop> createState() => _QuadCellDesktopState();
+}
+
+class _QuadCellDesktopState extends State<QuadCellDesktop> {
+  final GlobalKey _remotePageKey = GlobalKey();
+  FFI? _ffi;
+  Timer? _progressTimer;
+  Worker? _selectedWorker;
+  final Rx<DvrCellStatus> _status = DvrCellStatus.connecting.obs;
+  bool _audioMutedByQuad = false;
+
+  QuadModel get _model => widget.model;
+  QuadSlotSpec get _spec => widget.spec;
+  bool get _isSelected => _model.selectedIndex.value == widget.index;
+  bool get _isFocused => _model.focusedIndex.value == widget.index;
+
+  @override
+  void initState() {
+    super.initState();
+    _startProgressWatch();
+    // O som segue o quadrado selecionado (mouse em cima), igual à grade
+    // DVR: quem ficou para trás cala, o selecionado volta a falar.
+    _selectedWorker = ever<int?>(_model.selectedIndex, (selected) {
+      final ffi = _ffi;
+      if (ffi == null || !mounted) return;
+      if (_status.value != DvrCellStatus.connected) return;
+      if (selected == widget.index) {
+        _unmuteAudio(ffi);
+      } else {
+        _muteAudio(ffi);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _progressTimer?.cancel();
+    _selectedWorker?.dispose();
+    super.dispose();
+  }
+
+  void _startProgressWatch() {
+    _progressTimer?.cancel();
+    _progressTimer = Timer(const Duration(seconds: 60), () {
+      if (!mounted) return;
+      if (_status.value == DvrCellStatus.connecting) {
+        _status.value = DvrCellStatus.noProgress;
+      }
+    });
+  }
+
+  /// Pega o FFI do RemotePage depois do primeiro quadro e aplica a
+  /// política do quadrado: monitor fixo, mouse relativo desligado,
+  /// qualidade baixa fora do quadrado ampliado e som só no selecionado.
+  void _bindFfi() {
+    if (_ffi != null) return;
+    final pageWidget = _remotePageKey.currentWidget;
+    if (pageWidget is! RemotePage) return;
+    final ffi = pageWidget.ffi;
+    _ffi = ffi;
+    // Quadrado fixo: nunca segue cursor/janela do cliente para outro
+    // monitor. Também é a marca que o clamp do mouse lê (patch-09).
+    ffi.ffiModel.mrFixedDisplay = true;
+    ffi.imageModel.addCallbackOnFirstImage((String peerId) {
+      MrSiblingTokens.remember(
+          _spec.peerId, bind.sessionGetConnToken(sessionId: ffi.sessionId));
+      if (!mounted) return;
+      _status.value = DvrCellStatus.connected;
+      _progressTimer?.cancel();
+      _applyCellPolicy(ffi);
+    });
+  }
+
+  void _applyCellPolicy(FFI ffi) {
+    if (ffi.inputModel.relativeMouseMode.value) {
+      ffi.inputModel.setRelativeMouseMode(false);
+    }
+    // 4 fluxos ao mesmo tempo: fora do quadrado ampliado, qualidade
+    // baixa para o notebook aguentar (o técnico pode subir depois).
+    if (!_isFocused) {
+      bind.sessionSetImageQuality(
+        sessionId: ffi.sessionId,
+        value: kRemoteImageQualityLow,
+      );
+    }
+    if (!_isSelected) _muteAudio(ffi);
+  }
+
+  void _muteAudio(FFI ffi) {
+    final muted = bind.sessionGetToggleOptionSync(
+      sessionId: ffi.sessionId,
+      arg: 'disable-audio',
+    );
+    if (!muted) {
+      bind.sessionToggleOption(
+        sessionId: ffi.sessionId,
+        value: 'disable-audio',
+      );
+      _audioMutedByQuad = true;
+    }
+  }
+
+  void _unmuteAudio(FFI ffi) {
+    if (!_audioMutedByQuad) return;
+    final muted = bind.sessionGetToggleOptionSync(
+      sessionId: ffi.sessionId,
+      arg: 'disable-audio',
+    );
+    if (muted) {
+      bind.sessionToggleOption(
+        sessionId: ffi.sessionId,
+        value: 'disable-audio',
+      );
+    }
+    _audioMutedByQuad = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final selected = _isSelected;
+      return MouseRegion(
+        onEnter: (_) {
+          _model.selectedIndex.value = widget.index;
+          final ffi = _ffi;
+          if (ffi != null) _unmuteAudio(ffi);
+        },
+        child: GestureDetector(
+          // 2 cliques amplia/volta. A sessão NÃO reconecta: a página
+          // mantém os outros quadrados montados em Offstage e a
+          // GlobalKey preserva este estado na troca de lugar.
+          onDoubleTap: () {
+            _model.focusedIndex.value =
+                _isFocused ? null : widget.index;
+          },
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.black,
+              border: Border.all(
+                color: selected
+                    ? MyTheme.accent
+                    : Colors.grey.withOpacity(0.4),
+                width: selected ? 2.0 : 1.0,
+              ),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Column(
+              children: [
+                _buildMiniBar(),
+                Expanded(child: _buildBody()),
+              ],
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _miniBarButton(
+    IconData icon,
+    String tooltip,
+    VoidCallback onPressed,
+  ) {
+    return IconButton(
+      icon: Icon(icon, size: 18, color: Colors.white70),
+      tooltip: tooltip,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      onPressed: onPressed,
+    );
+  }
+
+  Widget _buildMiniBar() {
+    return Container(
+      color: const Color(0xFF1A1A1A),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: Row(
+        children: [
+          Obx(() {
+            final Color color;
+            switch (_status.value) {
+              case DvrCellStatus.connected:
+                color = const Color.fromARGB(255, 50, 190, 166);
+                break;
+              case DvrCellStatus.connecting:
+                color = Colors.amber;
+                break;
+              default:
+                color = const Color.fromARGB(255, 224, 79, 95);
+            }
+            return Container(
+              width: 10,
+              height: 10,
+              decoration:
+                  BoxDecoration(color: color, shape: BoxShape.circle),
+            );
+          }),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              _spec.label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          _miniBarButton(
+            _isFocused ? Icons.fullscreen_exit : Icons.fullscreen,
+            _isFocused ? 'Voltar ao quad' : 'Ampliar',
+            () => _model.focusedIndex.value =
+                _isFocused ? null : widget.index,
+          ),
+          _miniBarButton(Icons.swap_horiz, 'Trocar tela', widget.onChange),
+          _miniBarButton(
+            Icons.close,
+            'Esvaziar quadrado',
+            () => _model.setSlot(widget.index, null),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody() {
+    return Obx(() {
+      // A sessão fica montada sempre; o aviso de demora é uma faixa por
+      // cima e some sozinho quando a imagem chega (nunca desmontar o
+      // RemotePage: desmontar fecha a sessão e mata o diálogo de senha).
+      return Stack(
+        children: [
+          Positioned.fill(child: _buildRemotePage()),
+          if (_status.value == DvrCellStatus.noProgress)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                color: Colors.black.withOpacity(0.85),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Demorando para conectar… confira se o '
+                        'computador do cliente está ligado.',
+                        style: TextStyle(color: Colors.white, fontSize: 13),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _model.retrySlot(widget.index),
+                      child: const Text('Tentar de novo'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      );
+    });
+  }
+
+  // Token da sessão já autorizada deste cliente: a principal (viva por
+  // baixo do quad) ou a primeira célula dele que já conectou.
+  String? _siblingToken() {
+    final peerId = _spec.peerId.replaceAll(' ', '');
+    if (!gFFI.closed && gFFI.id.replaceAll(' ', '') == peerId) {
+      final token = bind.sessionGetConnToken(sessionId: gFFI.sessionId);
+      if (token != null && token.isNotEmpty) return token;
+    }
+    return MrSiblingTokens.forPeer(_spec.peerId);
+  }
+
+  Widget _buildRemotePage() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bindFfi());
+    return RemotePage(
+      key: _remotePageKey,
+      id: _spec.peerId,
+      // Nasce já no monitor deste quadrado.
+      display: _spec.displayIndex,
+      toolbarState: ToolbarState(),
+      embedded: true,
+      connToken: _siblingToken(),
+    );
+  }
+}
