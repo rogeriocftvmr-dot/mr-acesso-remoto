@@ -137,7 +137,7 @@ class _DvrCellState extends State<DvrCell> {
 
   void _startProgressWatch() {
     _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 30), () {
+    _progressTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted) return;
       if (_status.value == DvrCellStatus.connecting) {
         _status.value = DvrCellStatus.noProgress;
@@ -167,7 +167,12 @@ class _DvrCellState extends State<DvrCell> {
     if (pageWidget is! RemotePage) return;
     final ffi = pageWidget.ffi;
     _ffi = ffi;
+    // Quadrado da grade: monitor fixo, nunca segue cursor/janela do
+    // cliente (mesma trava do quad e do celular, build 25).
+    ffi.ffiModel.mrFixedDisplay = true;
     ffi.imageModel.addCallbackOnFirstImage((String peerId) {
+      MrSiblingTokens.remember(
+          _client.id, bind.sessionGetConnToken(sessionId: ffi.sessionId));
       if (!mounted) return;
       _firstImageAt = DateTime.now();
       _status.value = DvrCellStatus.connected;
@@ -389,14 +394,42 @@ class _DvrCellState extends State<DvrCell> {
       // quadro está na grade, senão a primeira imagem nunca chega e o estado
       // nunca sai de "Conectando…". O estado só decide o que fica por cima.
       if (widget.slot.mounted) {
-        if (_status.value == DvrCellStatus.noProgress) {
-          return _buildStateBody(
-            'Não conectou',
-            actionLabel: 'Tentar de novo',
-            onAction: () => _model.connectClient(_client),
-          );
-        }
-        return _buildRemotePage();
+        // Sessão continua montada mesmo demorando: desmontar o
+        // RemotePage fecharia a sessão (e o diálogo de senha dentro
+        // do quadro). O aviso é uma faixa por cima e some sozinho
+        // quando a imagem chega.
+        return Stack(
+          children: [
+            Positioned.fill(child: _buildRemotePage()),
+            if (_status.value == DvrCellStatus.noProgress)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  color: Colors.black.withOpacity(0.85),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Demorando para conectar… confira se o '
+                          'computador do cliente está ligado.',
+                          style:
+                              TextStyle(color: Colors.white, fontSize: 13),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => _model.connectClient(_client),
+                        child: const Text('Tentar de novo'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
       }
       switch (_status.value) {
         case DvrCellStatus.connected:
@@ -428,6 +461,7 @@ class _DvrCellState extends State<DvrCell> {
       id: _client.id,
       toolbarState: ToolbarState(),
       embedded: true,
+      connToken: MrSiblingTokens.forPeer(_client.id),
     );
   }
 
