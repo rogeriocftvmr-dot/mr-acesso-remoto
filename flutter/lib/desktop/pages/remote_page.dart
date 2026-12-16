@@ -50,6 +50,7 @@ class RemotePage extends StatefulWidget {
     this.forceRelay,
     this.isSharedPassword,
       this.embedded = false,
+    this.connToken,
   }) : super(key: key) {
     initSharedStates(id);
   }
@@ -66,6 +67,9 @@ class RemotePage extends StatefulWidget {
   final bool? forceRelay;
   final bool? isSharedPassword;
     final bool embedded;
+  // MR Acesso Remoto: token da sessão irmã já autorizada (quad/grade),
+  // para o host não pedir aceite/senha de novo em cada quadrado.
+  final String? connToken;
   final SimpleWrapper<State<RemotePage>?> _lastState = SimpleWrapper(null);
   final DesktopTabController? tabController;
 
@@ -193,6 +197,7 @@ class _RemotePageState extends State<RemotePage>
       tabWindowId: widget.tabWindowId,
       display: widget.display,
       displays: widget.displays,
+      connToken: widget.connToken,
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
