@@ -20,6 +20,7 @@ import 'package:window_size/window_size.dart' as window_size;
 import '../../common.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
+import '../pages/quad_page_desktop.dart';
 import '../../common/shared_state.dart';
 import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
@@ -834,6 +835,22 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       }
     }));
 
+    // MR Acesso Remoto: quad fixo 2x2 dentro da sessão (igual DVR).
+    // Abre sobre a sessão atual, que continua viva por baixo.
+    toolbarItems.add(IconButton(
+      icon: const Icon(Icons.grid_view, size: 20),
+      tooltip: 'Quad 2x2',
+      onPressed: () {
+        final pi = widget.ffi.ffiModel.pi;
+        Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => QuadPageDesktop(
+            peerId: widget.id,
+            peerName: pi.hostname.isNotEmpty ? pi.hostname : widget.id,
+            displayCount: pi.displaysCount.value,
+          ),
+        ));
+      },
+    ));
     toolbarItems
         .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
     toolbarItems.add(_DisplayMenu(
@@ -3604,20 +3621,21 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
                 ),
               ),
             )),
+        // MR Acesso Remoto: minimizar SEMPRE visível na barra da sessão
+        // (antes só aparecia em tela cheia; fora dela o técnico só via o
+        // X da janela). Minimiza para a barra de tarefas sem encerrar a
+        // sessão.
         if (!isMacOS && !isWebDesktop)
-          Obx(() => Offstage(
-                offstage: isFullscreen.isFalse,
-                child: buttonWrapper(
-                  widget.setMinimize,
-                  Tooltip(
-                    message: translate('Minimize'),
-                    child: Icon(
-                      Icons.remove,
-                      size: iconSize,
-                    ),
-                  ),
-                ),
-              )),
+          buttonWrapper(
+            widget.setMinimize,
+            const Tooltip(
+              message: 'Minimizar',
+              child: Icon(
+                Icons.remove,
+                size: iconSize,
+              ),
+            ),
+          ),
         buttonWrapper(
           () => setState(() {
             widget.toolbarState.switchCollapse(widget.sessionId);
@@ -3631,25 +3649,22 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
                 ),
               ))),
         ),
-        if (isWebDesktop)
-          Obx(() {
-            if (collapse.isFalse) {
-              return Offstage();
-            } else {
-              return buttonWrapper(
-                () => closeConnection(id: widget.id),
-                Tooltip(
-                  message: translate('Close'),
-                  child: Icon(
-                    Icons.close,
-                    size: iconSize,
-                    color: _ToolbarTheme.redColor,
-                  ),
-                ),
-                hoverColor: _ToolbarTheme.redColor,
-              ).paddingOnly(left: iconSize / 2);
-            }
-          })
+        // MR Acesso Remoto: X sempre visível e fechando a sessão de
+        // verdade (antes só existia na versão web com a barra recolhida;
+        // no PC o único X era o da janela, que em tela cheia nem
+        // aparece, porque a barra de abas some).
+        buttonWrapper(
+          () => closeConnection(id: widget.id),
+          const Tooltip(
+            message: 'Fechar sessão',
+            child: Icon(
+              Icons.close,
+              size: iconSize,
+              color: _ToolbarTheme.redColor,
+            ),
+          ),
+          hoverColor: _ToolbarTheme.redColor,
+        ).paddingOnly(left: iconSize / 2)
       ],
     );
     return TextButtonTheme(
