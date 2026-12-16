@@ -60,6 +60,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   final TextEditingController _passwordController = TextEditingController();
   bool _wrongPassword = false;
 
+  /// Build 26: espera de aceite / código de verificação desta sessão,
+  /// mostrado DENTRO do quadrado (antes caía no diálogo global, que
+  /// numa sessão de quadrado não aparece, e o quadrado ficava girando
+  /// até virar "Não conectou" sem explicação). null = conectando normal.
+  final RxnString _waitText = RxnString();
+
   /// Build 24: erro e pedido de senha desta sessão ficam DENTRO do
   /// quadrado. Antes iam para o diálogo global: o erro de um quadrado
   /// travava o quad inteiro e o pedido de senha empilhava atrás,
@@ -71,7 +77,27 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     final text = (evt['text'] ?? '').toString();
     if (type == 'input-password' || type == 're-input-password') {
       _wrongPassword = type == 're-input-password';
+      _waitText.value = null;
       _status.value = DvrCellStatus.needsPassword;
+      _progressTimer?.cancel();
+      return true;
+    }
+    // Build 26: o computador do cliente está esperando alguém aceitar
+    // lá (modo clique). Texto dentro do quadrado e SEM o timer de
+    // noProgress: quem fecha se ninguém aceitar é o host (180 s), e o
+    // erro dele chega aqui pelo ramo de erro abaixo.
+    if (type == 'wait-remote-accept-nook') {
+      _waitText.value = 'Aguardando aceite no computador do cliente…';
+      _status.value = DvrCellStatus.connecting;
+      _progressTimer?.cancel();
+      return true;
+    }
+    // Build 26: código de verificação não se digita no quadrado; a
+    // sessão principal daquele cliente é quem pede e recebe o código.
+    if (type == 'input-2fa') {
+      _waitText.value =
+          'Este computador pede código de verificação — abra a sessão principal dele.';
+      _status.value = DvrCellStatus.connecting;
       _progressTimer?.cancel();
       return true;
     }
@@ -86,6 +112,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
         _translateCellError(title),
         _translateCellError(text),
       );
+      _waitText.value = null;
       _status.value = DvrCellStatus.error;
       _progressTimer?.cancel();
       return true;
@@ -113,10 +140,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     final password = _passwordController.text;
     if (ffi == null || password.isEmpty) return;
     _passwordController.clear();
+    _waitText.value = null;
     _status.value = DvrCellStatus.connecting;
     ffi.login('', '', ffi.sessionId, password, true);
     _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 30), () {
+    // Build 26: 60 s (antes 30 s) — conexão legítima via punch+relay
+    // pode passar de 30 s e virava "Não conectou" sem explicação.
+    _progressTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted || _ffi != ffi) return;
       if (_status.value == DvrCellStatus.connecting) {
         _status.value = DvrCellStatus.noProgress;
@@ -260,6 +290,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   void _startSession() {
     _status.value = DvrCellStatus.connecting;
+    _waitText.value = null;
     _firstImageAt = null;
     _sessionTime.value = '';
     _audioMutedByDvr = false;
@@ -275,14 +306,28 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       if (!mounted || _ffi != ffi) return;
       _firstImageAt = DateTime.now();
+      _waitText.value = null;
       _status.value = DvrCellStatus.connected;
       _progressTimer?.cancel();
+      // Build 26 (sessão irmã): esta sessão já está autorizada —
+      // guarda o token dela para a próxima célula do mesmo cliente
+      // (outro quadro dele, ou este quadro reconectado) herdar a
+      // autorização em vez de pedir senha/aceite de novo.
+      MrSiblingTokens.remember(
+        _client.id,
+        bind.sessionGetConnToken(sessionId: ffi.sessionId),
+      );
       _model.setCellConnected(_client.id, true);
       _applyCellPolicy(ffi);
     });
-    ffi.start(_client.id);
+    // Build 26: a grade não tem sessão principal; o token vem do
+    // registro por cliente (primeira célula dele já autorizada, no
+    // quad ou nesta grade). Sem token, sessão nova normal: a
+    // primeira célula continua pedindo senha/aceite.
+    ffi.start(_client.id, connToken: MrSiblingTokens.forPeer(_client.id));
     _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 30), () {
+    // Build 26: 60 s (antes 30 s), igual ao quad.
+    _progressTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted || _ffi != ffi) return;
       if (_status.value == DvrCellStatus.connecting) {
         _status.value = DvrCellStatus.noProgress;
@@ -750,7 +795,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
             ),
             const SizedBox(height: 10),
             Text(
-              'Conectando a ${_client.name}…',
+              _waitText.value ?? 'Conectando a ${_client.name}…',
               style: const TextStyle(color: Colors.white, fontSize: 13),
               textAlign: TextAlign.center,
             ),
