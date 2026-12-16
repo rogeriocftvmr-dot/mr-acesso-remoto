@@ -56,6 +56,123 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   Timer? _progressTimer;
   Worker? _focusedWorker;
   final Rx<DvrCellStatus> _status = DvrCellStatus.idle.obs;
+  final Rxn<MrCellError> _cellError = Rxn<MrCellError>();
+  final TextEditingController _passwordController = TextEditingController();
+  bool _wrongPassword = false;
+
+  /// Build 24: erro e pedido de senha desta sessão ficam DENTRO do
+  /// quadrado. Antes iam para o diálogo global: o erro de um quadrado
+  /// travava o quad inteiro e o pedido de senha empilhava atrás,
+  /// deixando os quadrados girando para sempre (15/12).
+  bool _handleCellMsgBox(Map<String, dynamic> evt) {
+    if (!mounted) return false;
+    final type = (evt['type'] ?? '').toString();
+    final title = (evt['title'] ?? '').toString();
+    final text = (evt['text'] ?? '').toString();
+    if (type == 'input-password' || type == 're-input-password') {
+      _wrongPassword = type == 're-input-password';
+      _status.value = DvrCellStatus.needsPassword;
+      _progressTimer?.cancel();
+      return true;
+    }
+    if (text == 'Waiting for image...' || type == 'success') {
+      return true; // a imagem chega pelo callback; sem diálogo
+    }
+    if (type.contains('error') ||
+        title == 'Connection Error' ||
+        type == 'restarting' ||
+        type == 'restarting-show') {
+      _cellError.value = MrCellError(
+        _translateCellError(title),
+        _translateCellError(text),
+      );
+      _status.value = DvrCellStatus.error;
+      _progressTimer?.cancel();
+      return true;
+    }
+    return false;
+  }
+
+  String _translateCellError(String s) {
+    switch (s) {
+      case 'Connection Error':
+        return 'Erro de conexão';
+      case 'ID does not exist':
+        return 'ID não existe. Confira o ID cadastrado (sem zero na frente).';
+      case 'Failed to connect to rendezvous server':
+        return 'Não conseguiu falar com o servidor. Confira a internet.';
+      case 'Timeout':
+        return 'Demorou demais para conectar.';
+      default:
+        return s;
+    }
+  }
+
+  void _submitPassword() {
+    final ffi = _ffi;
+    final password = _passwordController.text;
+    if (ffi == null || password.isEmpty) return;
+    _passwordController.clear();
+    _status.value = DvrCellStatus.connecting;
+    ffi.login('', '', ffi.sessionId, password, true);
+    _progressTimer?.cancel();
+    _progressTimer = Timer(const Duration(seconds: 30), () {
+      if (!mounted || _ffi != ffi) return;
+      if (_status.value == DvrCellStatus.connecting) {
+        _status.value = DvrCellStatus.noProgress;
+      }
+    });
+  }
+
+  Widget _buildPasswordBody(String label) {
+    return Container(
+      color: Colors.black,
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(label,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center),
+              const SizedBox(height: 6),
+              Text(
+                _wrongPassword
+                    ? 'Senha errada. Digite a senha do computador do cliente.'
+                    : 'Digite a senha do computador do cliente. Ela fica guardada para as próximas vezes.',
+                style: TextStyle(color: Colors.grey[400], fontSize: 13),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _passwordController,
+                obscureText: true,
+                style: const TextStyle(color: Colors.white),
+                decoration: const InputDecoration(
+                  labelText: 'Senha do cliente',
+                  labelStyle: TextStyle(color: Colors.white54),
+                ),
+                onSubmitted: (_) => _submitPassword(),
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: MyTheme.accent),
+                onPressed: _submitPassword,
+                child: const Text('Conectar',
+                    style: TextStyle(color: Colors.black)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   final RxString _sessionTime = ''.obs;
   DateTime? _firstImageAt;
   bool _audioMutedByDvr = false;
@@ -135,6 +252,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _longPressTimer?.cancel();
     _focusedWorker?.dispose();
     _textController.dispose();
+    _passwordController.dispose();
     _keyboardFocusNode.dispose();
     _stopSession();
     super.dispose();
@@ -149,6 +267,9 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     // sessão única (gFFI continua livre para a conexão normal).
     final ffi = FFI(Uuid().v4obj());
     _ffi = ffi;
+    _cellError.value = null;
+    _wrongPassword = false;
+    ffi.ffiModel.mrCellMsgBoxHandler = _handleCellMsgBox;
     ffi.ffiModel.updateEventListener(ffi.sessionId, _client.id);
     ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       if (!mounted || _ffi != ffi) return;
@@ -464,7 +585,11 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
           color = Colors.amber;
           break;
         case DvrCellStatus.noProgress:
+        case DvrCellStatus.error:
           color = const Color.fromARGB(255, 224, 79, 95);
+          break;
+        case DvrCellStatus.needsPassword:
+          color = Colors.amber;
           break;
         case DvrCellStatus.idle:
           color = Colors.grey;
@@ -543,6 +668,17 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
             return _buildStateBody(
               'Desconectado',
               actionLabel: 'Conectar',
+              onAction: () => _model.connectClient(_client),
+            );
+          }
+          if (_status.value == DvrCellStatus.needsPassword) {
+            return _buildPasswordBody(_client.name);
+          }
+          if (_status.value == DvrCellStatus.error) {
+            final err = _cellError.value;
+            return _buildStateBody(
+              err == null ? 'Erro de conexão' : '${err.title}\n${err.text}',
+              actionLabel: 'Tentar de novo',
               onAction: () => _model.connectClient(_client),
             );
           }
