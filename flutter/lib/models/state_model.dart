@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:get/get.dart';
@@ -16,7 +19,14 @@ class StateGlobal {
   final RxDouble _resizeEdgeSize = RxDouble(windowResizeEdgeSize);
   final RxDouble _windowBorderWidth = RxDouble(kWindowBorderWidth);
   final RxBool showRemoteToolBar = false.obs;
-  final svcStatus = SvcStatus.notReady.obs;
+  // Nasce "conectando" (âmbar), nunca vermelho: o vermelho só aparece
+  // depois de uma conferência real dizer que o serviço não registrou.
+  // Antes nascia notReady e, no papel técnico, ninguém atualizava este
+  // valor (o único relógio vivia no OnlineStatusWidget, que o técnico
+  // não vê) — a pílula ficava presa em "Não está pronto" até trocar de
+  // papel e voltar. Ver startSvcStatusPolling().
+  final svcStatus = SvcStatus.connecting.obs;
+  Timer? _svcStatusTimer;
   final RxInt videoConnCount = 0.obs;
   final RxBool isFocused = false.obs;
   // for mobile and web
@@ -44,6 +54,38 @@ class StateGlobal {
   RxBool get showTabBar => _showTabBar;
   RxDouble get resizeEdgeSize => _resizeEdgeSize;
   RxDouble get windowBorderWidth => _windowBorderWidth;
+
+  /// MR Acesso Remoto (PC): confere o estado do serviço a cada segundo,
+  /// independente de qual tela/papel está visível. Chamado uma vez na
+  /// abertura da janela principal (main.dart runMainApp). É isto que faz
+  /// o programa já nascer "Pronto" (verde) sem trocar de papel.
+  void startSvcStatusPolling() {
+    if (_svcStatusTimer != null) return;
+    Future<void> check() async {
+      try {
+        final status =
+            jsonDecode(await bind.mainGetConnectStatus())
+                as Map<String, dynamic>;
+        final statusNum = status['status_num'] as int;
+        svcStatus.value = statusNum == 1
+            ? SvcStatus.ready
+            : statusNum == 0
+                ? SvcStatus.connecting
+                : SvcStatus.notReady;
+        try {
+          videoConnCount.value = status['video_conn_count'] as int;
+        } catch (_) {}
+      } catch (_) {
+        // Sem resposta do núcleo neste segundo: mantém o estado atual e
+        // tenta de novo no próximo. Nunca pinta vermelho por falha de
+        // leitura.
+      }
+    }
+
+    unawaited(check());
+    _svcStatusTimer =
+        Timer.periodic(const Duration(seconds: 1), (_) => unawaited(check()));
+  }
 
   resetLastResolutionGroupValues(String peerId) {
     _lastResolutionGroupValues[peerId] = {};
