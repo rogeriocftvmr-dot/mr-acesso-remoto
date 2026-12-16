@@ -40,6 +40,7 @@ import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
+import 'license/mr_license.dart';
 
 import 'package:flutter_hbb/native/win32.dart'
     if (dart.library.html) 'package:flutter_hbb/web/win32.dart';
@@ -2653,6 +2654,14 @@ connect(BuildContext context, String id,
     bool? isSharedPassword,
     String loginMethod = ''}) async {
   if (id == '') return;
+  // MR Acesso Remoto (PC): iniciar conexão é agir como técnico e exige
+  // chave válida. Receber conexão nunca exige chave.
+  if (isDesktop && !LicenseService.hasValidStoredKey()) {
+    showToast(
+        'Para atender como técnico, ative sua chave tocando em '
+        '"Ativar chave de técnico" no topo da tela inicial.');
+    return;
+  }
   if (!isDesktop || desktopType == DesktopType.main) {
     try {
       if (Get.isRegistered<IDTextEditingController>()) {
