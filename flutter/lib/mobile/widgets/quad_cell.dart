@@ -79,6 +79,12 @@ class _QuadCellState extends State<QuadCell> {
   final TextEditingController _passwordController = TextEditingController();
   bool _wrongPassword = false;
 
+  /// Build 26: espera de aceite / código de verificação desta sessão,
+  /// mostrado DENTRO do quadrado (antes caía no diálogo global, que
+  /// numa sessão de quadrado não aparece, e o quadrado ficava girando
+  /// até virar "Não conectou" sem explicação). null = conectando normal.
+  final RxnString _waitText = RxnString();
+
   /// Build 24: erro e pedido de senha desta sessão ficam DENTRO do
   /// quadrado. Antes iam para o diálogo global: o erro de um quadrado
   /// travava o quad inteiro e o pedido de senha empilhava atrás,
@@ -90,7 +96,27 @@ class _QuadCellState extends State<QuadCell> {
     final text = (evt['text'] ?? '').toString();
     if (type == 'input-password' || type == 're-input-password') {
       _wrongPassword = type == 're-input-password';
+      _waitText.value = null;
       _status.value = DvrCellStatus.needsPassword;
+      _progressTimer?.cancel();
+      return true;
+    }
+    // Build 26: o computador do cliente está esperando alguém aceitar
+    // lá (modo clique). Texto dentro do quadrado e SEM o timer de
+    // noProgress: quem fecha se ninguém aceitar é o host (180 s), e o
+    // erro dele chega aqui pelo ramo de erro abaixo.
+    if (type == 'wait-remote-accept-nook') {
+      _waitText.value = 'Aguardando aceite no computador do cliente…';
+      _status.value = DvrCellStatus.connecting;
+      _progressTimer?.cancel();
+      return true;
+    }
+    // Build 26: código de verificação não se digita no quadrado; a
+    // sessão principal daquele cliente é quem pede e recebe o código.
+    if (type == 'input-2fa') {
+      _waitText.value =
+          'Este computador pede código de verificação — abra a sessão principal dele.';
+      _status.value = DvrCellStatus.connecting;
       _progressTimer?.cancel();
       return true;
     }
@@ -105,6 +131,7 @@ class _QuadCellState extends State<QuadCell> {
         _translateCellError(title),
         _translateCellError(text),
       );
+      _waitText.value = null;
       _status.value = DvrCellStatus.error;
       _progressTimer?.cancel();
       return true;
@@ -132,10 +159,13 @@ class _QuadCellState extends State<QuadCell> {
     final password = _passwordController.text;
     if (ffi == null || password.isEmpty) return;
     _passwordController.clear();
+    _waitText.value = null;
     _status.value = DvrCellStatus.connecting;
     ffi.login('', '', ffi.sessionId, password, true);
     _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 30), () {
+    // Build 26: 60 s (antes 30 s) — conexão legítima via punch+relay
+    // pode passar de 30 s e virava "Não conectou" sem explicação.
+    _progressTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted || _ffi != ffi) return;
       if (_status.value == DvrCellStatus.connecting) {
         _status.value = DvrCellStatus.noProgress;
@@ -264,8 +294,28 @@ class _QuadCellState extends State<QuadCell> {
     super.dispose();
   }
 
+  /// Build 26 (sessão irmã): token para este quadrado herdar a
+  /// autorização de uma sessão já viva do MESMO cliente, em vez de
+  /// pedir senha/aceite de novo. Ordem: (1) sessão principal — o quad
+  /// é aberto de dentro dela (`_openQuad` da página da sessão), ela
+  /// continua viva por baixo e é o `gFFI` global; se o cliente deste
+  /// quadrado é o dela, o token vem dela; (2) registro por cliente,
+  /// preenchido quando a primeira célula daquele cliente recebe a
+  /// primeira imagem (cliente diferente do da sessão principal).
+  /// Sem token (nenhuma sessão viva daquele cliente), devolve null e
+  /// o quadrado pede senha/aceite como antes.
+  String? _siblingToken() {
+    final peerId = _spec.peerId.replaceAll(' ', '');
+    if (!gFFI.closed && gFFI.id.replaceAll(' ', '') == peerId) {
+      final token = bind.sessionGetConnToken(sessionId: gFFI.sessionId);
+      if (token != null && token.isNotEmpty) return token;
+    }
+    return MrSiblingTokens.forPeer(_spec.peerId);
+  }
+
   void _startSession() {
     _status.value = DvrCellStatus.connecting;
+    _waitText.value = null;
     _firstImageAt = null;
     _sessionTime.value = '';
     _audioMutedByQuad = false;
@@ -280,8 +330,15 @@ class _QuadCellState extends State<QuadCell> {
     ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       if (!mounted || _ffi != ffi) return;
       _firstImageAt = DateTime.now();
+      _waitText.value = null;
       _status.value = DvrCellStatus.connected;
       _progressTimer?.cancel();
+      // Build 26: esta sessão já está autorizada — guarda o token
+      // dela para o próximo quadrado do mesmo cliente herdar.
+      MrSiblingTokens.remember(
+        _spec.peerId,
+        bind.sessionGetConnToken(sessionId: ffi.sessionId),
+      );
       _applyCellPolicy(ffi);
       _requestDisplay(ffi);
     });
@@ -293,9 +350,11 @@ class _QuadCellState extends State<QuadCell> {
     _displaysWorker = ever<int>(ffi.ffiModel.pi.displaysCount, (_) {
       if (mounted && _ffi == ffi) _requestDisplay(ffi);
     });
-    ffi.start(_spec.peerId);
+    // Build 26: com token, o quadrado nasce irmão da sessão já
+    // autorizada (mesmo session_id); sem token, sessão nova normal.
+    ffi.start(_spec.peerId, connToken: _siblingToken());
     _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 30), () {
+    _progressTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted || _ffi != ffi) return;
       if (_status.value == DvrCellStatus.connecting) {
         _status.value = DvrCellStatus.noProgress;
@@ -788,7 +847,7 @@ class _QuadCellState extends State<QuadCell> {
             ),
             const SizedBox(height: 10),
             Text(
-              'Conectando a ${_spec.label}…',
+              _waitText.value ?? 'Conectando a ${_spec.label}…',
               style: const TextStyle(color: Colors.white, fontSize: 13),
               textAlign: TextAlign.center,
             ),
