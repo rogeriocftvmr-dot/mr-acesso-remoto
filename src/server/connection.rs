@@ -424,6 +424,10 @@ pub struct Connection {
     #[cfg(windows)]
     portable: PortableState,
     from_switch: bool,
+    // MR Acesso Remoto: esta conexão foi autorizada como irmã de uma
+    // sessão remota viva do mesmo técnico (quad/grade DVR); não pedir
+    // 2FA de novo, a primeira sessão já passou por ele.
+    sibling_authorized: bool,
     voice_call_request_timestamp: Option<NonZeroI64>,
     voice_calling: bool,
     options_in_login: Option<OptionMessage>,
@@ -630,6 +634,7 @@ impl Connection {
             #[cfg(windows)]
             portable: Default::default(),
             from_switch: false,
+            sibling_authorized: false,
             audio_sender: None,
             voice_call_request_timestamp: None,
             voice_calling: false,
@@ -1853,7 +1858,11 @@ impl Connection {
         if self.authorized {
             return true;
         }
-        if self.require_2fa.is_some() && !self.is_recent_session(true) && !self.from_switch {
+        if self.require_2fa.is_some()
+            && !self.is_recent_session(true)
+            && !self.from_switch
+            && !self.sibling_authorized
+        {
             self.require_2fa.as_ref().map(|totp| {
                 let bot = crate::auth_2fa::TelegramBot::get();
                 let bot = match bot {
@@ -1931,6 +1940,7 @@ impl Connection {
             self.session_key(),
             self.tx_from_authed.clone(),
             self.lr.clone(),
+            self.ip.clone(),
         ));
         self.session_last_recv_time = SESSIONS
             .lock()
@@ -2664,6 +2674,29 @@ impl Connection {
         false
     }
 
+    /// MR Acesso Remoto: já existe sessão remota VIVA deste mesmo técnico
+    /// (mesma SessionKey completa, inclusive o session_id aleatório) vinda
+    /// do mesmo IP? Então esta conexão é irmã dela (quad/grade DVR) e pode
+    /// herdar a autorização que a primeira já passou (senha/clique/2FA).
+    /// Teto de 16 irmãs vivas por chave: principal + 15.
+    fn has_authorized_sibling(&self) -> bool {
+        let key = self.session_key();
+        if key.session_id == 0 {
+            return false;
+        }
+        let conns = AUTHED_CONNS.lock().unwrap();
+        let siblings = conns
+            .iter()
+            .filter(|c| {
+                c.conn_id != self.inner.id()
+                    && c.conn_type == AuthConnType::Remote
+                    && c.session_key == key
+                    && c.ip == self.ip
+            })
+            .count();
+        siblings >= 1 && siblings < 16
+    }
+
     fn is_recent_session(&mut self, tfa: bool) -> bool {
         SESSIONS
             .lock()
@@ -3040,7 +3073,20 @@ impl Connection {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
+            if self.has_authorized_sibling()
+                && (lr.password.is_empty()
+                    || self.is_recent_session(false)
+                    || self.validate_password(allow_logon_screen_password))
+            {
+                // Sessão irmã (quad/grade) de uma já autorizada e viva:
+                // sem novo clique no CM e sem gastar a senha temporária.
+                self.sibling_authorized = true;
+                if !self.send_logon_response_and_keep_alive().await {
+                    return false;
+                }
+                self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
+            } else if (password::approve_mode() == ApproveMode::Click
+                && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -6888,6 +6934,9 @@ pub struct AuthedConn {
     pub session_key: SessionKey,
     pub sender: mpsc::UnboundedSender<Data>,
     pub printer: bool,
+    // MR Acesso Remoto: IP de origem, para a sessão irmã (quad/grade)
+    // só herdar autorização vindo do mesmo endereço da sessão viva.
+    pub ip: String,
 }
 
 mod raii {
@@ -6936,6 +6985,7 @@ mod raii {
             session_key: SessionKey,
             sender: mpsc::UnboundedSender<Data>,
             lr: LoginRequest,
+            ip: String,
         ) -> Self {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
@@ -6946,6 +6996,7 @@ mod raii {
                 session_key,
                 sender,
                 printer,
+                ip,
             });
             Self::check_wake_lock();
             use std::sync::Once;
@@ -7881,6 +7932,7 @@ mod test {
             session_key,
             sender: mpsc::unbounded_channel().0,
             printer: false,
+            ip: String::new(),
         };
         let mine = key(7, "peer");
         let remote = AuthConnType::Remote;
