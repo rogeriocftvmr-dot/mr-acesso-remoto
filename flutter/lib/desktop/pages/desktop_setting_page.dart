@@ -14,7 +14,6 @@ import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
-import 'package:flutter_hbb/mobile/pages/role_picker_page.dart';
 import '../../license/license_page.dart';
 import '../../license/mr_license.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
@@ -78,7 +77,6 @@ class DesktopSettingPage extends StatefulWidget {
         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
       SettingsTabKey.network,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
-    if (!bind.isDisableAccount()) SettingsTabKey.account,
     if (isWindows &&
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
@@ -192,18 +190,18 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
       switch (tab) {
         case SettingsTabKey.general:
           settingTabs.add(_TabInfo(
-              tab, 'General', Icons.settings_outlined, Icons.settings));
+              tab, 'Geral', Icons.settings_outlined, Icons.settings));
           break;
         case SettingsTabKey.safety:
-          settingTabs.add(_TabInfo(tab, 'Security',
+          settingTabs.add(_TabInfo(tab, 'Segurança',
               Icons.enhanced_encryption_outlined, Icons.enhanced_encryption));
           break;
         case SettingsTabKey.network:
           settingTabs
-              .add(_TabInfo(tab, 'Network', Icons.link_outlined, Icons.link));
+              .add(_TabInfo(tab, 'Rede', Icons.link_outlined, Icons.link));
           break;
         case SettingsTabKey.display:
-          settingTabs.add(_TabInfo(tab, 'Display',
+          settingTabs.add(_TabInfo(tab, 'Tela',
               Icons.desktop_windows_outlined, Icons.desktop_windows));
           break;
         case SettingsTabKey.account:
@@ -212,11 +210,11 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.printer:
           settingTabs
-              .add(_TabInfo(tab, 'Printer', Icons.print_outlined, Icons.print));
+              .add(_TabInfo(tab, 'Impressora', Icons.print_outlined, Icons.print));
           break;
         case SettingsTabKey.about:
           settingTabs
-              .add(_TabInfo(tab, 'About', Icons.info_outline, Icons.info));
+              .add(_TabInfo(tab, 'Sobre', Icons.info_outline, Icons.info));
           break;
       }
     }
@@ -478,42 +476,23 @@ class _GeneralState extends State<_General> {
     }
 
     final isOptFixed = isOptionFixed(kCommConfKeyTheme);
-    return _Card(title: 'Theme', children: [
+    return _Card(title: 'Tema', children: [
       _Radio<String>(context,
           value: 'light',
           groupValue: current,
-          label: 'Light',
+          label: 'Claro',
           onChanged: isOptFixed ? null : onChanged),
       _Radio<String>(context,
           value: 'dark',
           groupValue: current,
-          label: 'Dark',
+          label: 'Escuro',
           onChanged: isOptFixed ? null : onChanged),
       _Radio<String>(context,
           value: 'system',
           groupValue: current,
-          label: 'Follow System',
+          label: 'Igual ao sistema',
           onChanged: isOptFixed ? null : onChanged),
     ]);
-  }
-
-  String _mrRoleLabel() {
-    final role = bind.mainGetOptionSync(key: 'mr-role');
-    if (role == 'client') return 'Cliente';
-    return 'Técnico';
-  }
-
-  void _openRolePicker() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => RolePickerPage(
-          onPicked: () {
-            Navigator.of(context).pop();
-            Get.forceAppUpdate();
-          },
-        ),
-      ),
-    );
   }
 
     String _licenseLabel() {
@@ -544,23 +523,9 @@ class _GeneralState extends State<_General> {
   }
   
       Widget mrRoleCard() {
+    // Papel automático no PC: sem "Trocar papel" — recebe = cliente,
+    // inicia conexão/DVR = técnico (chave pedida nesse momento).
     return _Card(title: 'MR Acesso Remoto', children: [
-      Row(
-        children: [
-          Expanded(
-            child: Text(
-              'Você está usando como: ${_mrRoleLabel()}',
-              style: const TextStyle(fontSize: 14),
-            ),
-          ),
-          const SizedBox(width: 12),
-          ElevatedButton(
-            onPressed: _openRolePicker,
-            child: const Text('Trocar papel'),
-          ),
-      ],
-      ),
-      const SizedBox(height: 12),
       Row(
         children: [
           Expanded(
@@ -592,8 +557,8 @@ class _GeneralState extends State<_General> {
         return const Offstage();
       }
 
-      return _Card(title: 'Service', children: [
-        _Button(serviceStop.value ? 'Start' : 'Stop', () {
+      return _Card(title: 'Serviço', children: [
+        _Button(serviceStop.value ? 'Iniciar' : 'Parar', () {
           () async {
             serviceBtnEnabled.value = false;
             await start_service(serviceStop.value);
@@ -1532,7 +1497,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
 
   Widget more(BuildContext context) {
     bool enabled = !locked;
-    return _Card(title: 'Security', children: [
+    return _Card(title: 'Segurança', children: [
       shareRdp(context, enabled),
       _OptionCheckBox(context, 'Deny LAN discovery', 'enable-lan-discovery',
           reverse: true, enabled: enabled),
@@ -1998,7 +1963,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
 
     final divider = const Divider(height: 1, indent: 16, endIndent: 16);
     return _Card(
-      title: 'Network',
+      title: 'Rede',
       children: [
         Container(
           child: Column(
@@ -2346,7 +2311,7 @@ class _DisplayState extends State<_Display> {
   Widget other(BuildContext context) {
     final children =
         otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList();
-    return _Card(title: 'Other Default Options', children: children);
+    return _Card(title: 'Outras opções padrão', children: children);
   }
 }
 
