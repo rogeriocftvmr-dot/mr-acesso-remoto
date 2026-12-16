@@ -17,6 +17,23 @@ enum DvrCellStatus {
   connecting,
   connected,
   noProgress,
+
+  /// Erro desta sessão (ex.: ID não existe). Fica DENTRO do quadrado,
+  /// nunca em diálogo modal por cima da grade/quad (build 24).
+  error,
+
+  /// A sessão está esperando a senha do cliente: o campo de senha
+  /// aparece dentro do próprio quadrado (build 24). Antes o pedido
+  /// de senha era um diálogo global que empilhava atrás do quad e o
+  /// quadrado ficava girando para sempre.
+  needsPassword,
+}
+
+/// Erro de uma sessão de quadrado, para mostrar dentro dele.
+class MrCellError {
+  final String title;
+  final String text;
+  const MrCellError(this.title, this.text);
 }
 
 /// Um lugar na grade: o cliente + se a sessão está montada + quantas vezes
@@ -112,9 +129,10 @@ class DvrModel {
     }
   }
 
-  Future<void> updateClient(DvrClient client) async {
-    clients.value = await registry.update(client);
-    final index = slots.indexWhere((s) => s.client.id == client.id);
+  Future<void> updateClient(DvrClient client, {String? oldId}) async {
+    clients.value = await registry.update(client, oldId: oldId);
+    final index =
+        slots.indexWhere((s) => s.client.id == (oldId ?? client.id));
     if (index >= 0) {
       slots[index] = DvrSlot(
         client: client,
