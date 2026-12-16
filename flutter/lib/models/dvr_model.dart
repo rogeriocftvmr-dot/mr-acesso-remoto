@@ -36,6 +36,30 @@ class MrCellError {
   const MrCellError(this.title, this.text);
 }
 
+/// Build 26 (sessão irmã): token de conexão da primeira sessão já
+/// autorizada de cada cliente, para o próximo quadrado/quadro do MESMO
+/// cliente herdar a autorização (mesmo `session_id` + senha lembrada)
+/// em vez de pedir senha/aceite de novo em cada quadrado. Quem preenche
+/// é a célula quando recebe a primeira imagem; quem lê é a célula
+/// seguinte daquele cliente, ao montar a sessão (`ffi.start` com
+/// `connToken`). Só memória: fecha o aplicativo, some. Cliente sem
+/// sessão viva não tem token aqui e continua pedindo senha/aceite na
+/// primeira célula — é a segurança do cliente.
+class MrSiblingTokens {
+  static final Map<String, String> _byPeer = {};
+
+  // Chave sem espaços: o ID pode vir formatado da sessão principal
+  // ("36 569 852") e só dígitos do cadastro da grade.
+  static String? forPeer(String peerId) =>
+      _byPeer[peerId.replaceAll(' ', '')];
+
+  static void remember(String peerId, String? token) {
+    if (token != null && token.isNotEmpty) {
+      _byPeer[peerId.replaceAll(' ', '')] = token;
+    }
+  }
+}
+
 /// Um lugar na grade: o cliente + se a sessão está montada + quantas vezes
 /// a sessão já foi reiniciada. Mudar o `sessionNonce` remonta o RemotePage
 /// com outra chave e abre uma sessão nova — é o "Tentar de novo".
@@ -200,11 +224,14 @@ class DvrModel {
   /// no teto de [maxLiveCellsMobile] (o "Logar todos" da tela do
   /// celular é escalonado e avisa quem ficou de fora).
   void connectSelected() {
-    for (final client in clients) {
-      if (!client.selected) continue;
-      if (cellConnected[client.id] == true) continue;
-      if (!connectClient(client)) break;
-    }
+    () async {
+      for (final client in clients) {
+        if (!client.selected) continue;
+        if (cellConnected[client.id] == true) continue;
+        if (!connectClient(client)) break;
+        await Future.delayed(const Duration(milliseconds: 500));
+      }
+    }();
   }
 
   /// Desmonta a sessão do cliente (o RemotePage fecha a sessão ao sair
