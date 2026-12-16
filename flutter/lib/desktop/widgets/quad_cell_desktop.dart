@@ -36,6 +36,7 @@ import '../../common.dart';
 import '../../consts.dart';
 import '../../models/dvr_model.dart';
 import '../../models/model.dart';
+import '../../models/platform_model.dart';
 import '../../models/quad_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart'
     as desktop_remote;
