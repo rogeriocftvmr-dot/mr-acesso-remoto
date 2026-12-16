@@ -129,6 +129,12 @@ class FfiModel with ChangeNotifier {
   WeakReference<FFI> parent;
   late final SessionID sessionId;
 
+  /// MR Acesso Remoto (build 24): sessões de quadrado (quad/grade DVR)
+  /// registram aqui o tratador das caixas de mensagem delas. Retornar
+  /// true consome o evento (erro/senha dentro do quadrado); false ou
+  /// null mantém o diálogo global de sempre (sessão principal intacta).
+  bool Function(Map<String, dynamic> evt)? mrCellMsgBoxHandler;
+
   RxBool waitForImageDialogShow = true.obs;
   Timer? waitForImageTimer;
   RxBool waitForFirstImage = true.obs;
@@ -886,6 +892,9 @@ class FfiModel with ChangeNotifier {
 
   /// Handle the message box event based on [evt] and [id].
   handleMsgBox(Map<String, dynamic> evt, SessionID sessionId, String peerId) {
+    // MR Acesso Remoto (build 24): quadrado trata o próprio erro/senha.
+    final mrHandler = mrCellMsgBoxHandler;
+    if (mrHandler != null && mrHandler(evt)) return;
     if (parent.target == null) return;
     final dialogManager = parent.target!.dialogManager;
     final type = evt['type'];
