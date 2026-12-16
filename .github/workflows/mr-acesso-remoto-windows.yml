@@ -60,6 +60,7 @@ jobs:
           channel: "stable"
           flutter-version: ${{ env.FLUTTER_VERSION }}
           architecture: x64
+          cache: false
 
       - name: Replace engine with rustdesk custom flutter engine
         run: |
