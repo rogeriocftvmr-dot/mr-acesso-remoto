@@ -7,10 +7,10 @@
     "size": 85757108
   },
   "windows": {
-    "build": 15,
+    "build": 16,
     "version": "0.1.0",
-    "msiUrl": "https://github.com/rogeriocftvmr-dot/mr-acesso-remoto/releases/download/build15/mr-acesso-remoto-0.1.0-windows-build15.msi",
-    "sha256": "217a890134d5a1fc5b1128a692699b6ecccf75ddaf4699f206e661260c7a5c60",
-    "size": 28062925
+    "msiUrl": "https://github.com/rogeriocftvmr-dot/mr-acesso-remoto/releases/download/build16/mr-acesso-remoto-0.1.0-windows-build16.msi",
+    "sha256": "1a1cefb48cdad6957749b9fdc27b5e2dc0d152f10521329beeb9152b24f8580a",
+    "size": 28161229
   }
 }
