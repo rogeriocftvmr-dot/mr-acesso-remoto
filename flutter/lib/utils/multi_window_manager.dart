@@ -545,6 +545,12 @@ class RustDeskMultiWindowManager {
     return _activeWindows;
   }
 
+  /// MR Acesso Remoto: há subjanela de sessão aberta (remoto, arquivos,
+  /// câmera, terminal ou Painel DVR)? Janela escondida não conta: ela
+  /// sai do conjunto ativo ao esconder. Só vale na janela principal.
+  bool get hasActiveSubWindows =>
+      _activeWindows.any((id) => id != kMainWindowId);
+
   Future<void> _notifyActiveWindow() async {
     for (final callback in _windowActiveCallbacks) {
       await callback.call();
