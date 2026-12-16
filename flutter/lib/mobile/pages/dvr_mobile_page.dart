@@ -89,14 +89,14 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
         if (jaMontado) {
           // Já montado e ainda conectando: NÃO reinicia (antes o
           // "Logar todos" derrubava quem estava no meio da conexão).
-          // Só tenta de novo quem passou de 30 s sem imagem, igual ao
+          // Só tenta de novo quem passou de 60 s sem imagem, igual ao
           // botão "Tentar de novo" do quadro.
           final slot =
               _model.slots.firstWhere((s) => s.client.id == client.id);
           final startedAt = slot.startedAt;
           final travado = startedAt != null &&
               DateTime.now().difference(startedAt) >
-                  const Duration(seconds: 30);
+                  const Duration(seconds: 60);
           if (!travado) continue;
         }
         _model.connectClient(client);
