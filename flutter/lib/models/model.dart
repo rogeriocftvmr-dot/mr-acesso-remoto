@@ -134,6 +134,10 @@ class FfiModel with ChangeNotifier {
   /// true consome o evento (erro/senha dentro do quadrado); false ou
   /// null mantém o diálogo global de sempre (sessão principal intacta).
   bool Function(Map<String, dynamic> evt)? mrCellMsgBoxHandler;
+  /// Build 25: sessão de quadrado (quad/grade DVR) tem monitor FIXO.
+  /// Nunca segue cursor/janela do cliente — cada quadrado fica no
+  /// monitor que foi pedido, igual câmera de DVR.
+  bool mrFixedDisplay = false;
 
   RxBool waitForImageDialogShow = true.obs;
   Timer? waitForImageTimer;
@@ -1766,6 +1770,19 @@ class FfiModel with ChangeNotifier {
 
   handleFollowCurrentDisplay(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) async {
+    // Build 25: o cliente avisa quando o cursor/janela ativa muda de
+    // monitor, mas quem decide trocar é o técnico. Sem esta trava a
+    // sessão trocava de monitor SOZINHA (vídeo 16/12: alternava entre
+    // o monitor do Paint e o desktop), mesmo com "Seguir cursor
+    // remoto" e "Seguir janela remota ativa" DESLIGADOS no menu.
+    // Quadrado do quad/grade: nunca segue. Sessão principal: só segue
+    // se o técnico ligou uma das duas opções.
+    if (mrFixedDisplay) return;
+    final seguir = bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: kOptionFollowRemoteCursor) ||
+        bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: kOptionFollowRemoteWindow);
+    if (!seguir) return;
     if (evt['display_idx'] != null) {
       if (pi.currentDisplay == kAllDisplayValue) {
         return;
