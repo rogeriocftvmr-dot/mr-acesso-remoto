@@ -162,6 +162,10 @@ void runMainApp(bool startService) async {
   MrUpdateService.checkOnStartup();
   // trigger connection status updater
   await bind.mainCheckConnectStatus();
+  // MR Acesso Remoto: estado do serviço conferido desde a abertura,
+  // sem depender da tela/papel visível — o programa já nasce
+  // "Pronto" (verde) quando o serviço registra.
+  stateGlobal.startSvcStatusPolling();
   if (startService) {
     gFFI.serverModel.startService();
   }
@@ -520,6 +524,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   /// o seletor no mobile (o cliente é o PC, com o programa do Windows).
   /// No desktop vale o seletor Técnico/Cliente na primeira abertura.
   Widget _mrRoleHome(Widget mainHome) {
+    // PC: papel automático pela direção da conexão. Receber é sempre
+    // cliente (sem chave); iniciar conexão ou abrir o Painel DVR é
+    // técnico e pede a chave nesse momento (ver connect() e o botão
+    // Painel DVR). Sem seletor e sem "Trocar papel" no PC.
+    if (isDesktop) return mainHome;
     final role = bind.mainGetOptionSync(key: 'mr-role');
     if (role == 'client') {
       return mainHome;
