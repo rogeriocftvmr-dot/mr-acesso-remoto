@@ -1,5 +1,5 @@
 // Caminho no repositório: flutter/lib/models/dvr_client_registry.dart
-// Painel DVR do MR Acesso Remoto — fase 1.
+// Painel DVR do MR Acesso Remoto — build 24.
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo. O nome interno do diretório de configuração só aparece
 // no comentário abaixo porque ele não pode mudar (o ID do PC vive lá).
@@ -37,7 +37,7 @@ class DvrClient {
   /// WhatsApp do técnico que atende este cliente (só dígitos com DDI, ex.: 5511962579428). É para este número que vai o suporte do cliente.
   final String technicianPhone;
 
-  /// Marcador "usar senha guardada". Na fase 1 é só um dado guardado e
+  /// Marcador "usar senha guardada". Na build 24 é só um dado guardado e
   /// mostrado na lista: a entrada sempre tenta primeiro a senha guardada
   /// que já existe (é o comportamento do mecanismo de senha lembrada).
   /// O comportamento de "não usar a guardada" precisa de uma API nova
@@ -108,21 +108,38 @@ class DvrClientRegistry {
   /// Fase 1: até 8 clientes na grade. A grade já nasce pronta para 16.
   static const int maxClients = 8;
 
-  /// Tira espaços e traços e confere: 9 dígitos.
+  /// Normaliza o ID: só dígitos e SEM zeros à esquerda.
+  ///
+  /// Correção build 24 (defeito real de 15/12): o ID do PC do Rogério
+  /// tem 8 dígitos (36 569 852) e a validação antiga exigia 9, então
+  /// ele cadastrou com um zero na frente (036569852), o cadastro
+  /// "passou" e o servidor respondeu "ID não existe". ID nunca tem
+  /// zero à esquerda: tirar os zeros conserta o cadastro já gravado
+  /// sem o técnico precisar apagar e recadastrar.
   static String normalizeId(String raw) {
-    return raw.replaceAll(' ', '').replaceAll('-', '').trim();
+    final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    return digits.replaceFirst(RegExp(r'^0+'), '');
   }
 
+  /// ID válido: de 6 a 12 dígitos depois de normalizar (o tamanho
+  /// varia conforme o servidor; travar em 9 foi o defeito).
   static bool isValidId(String raw) {
     final id = normalizeId(raw);
-    return RegExp(r'^\d{9}$').hasMatch(id);
+    return RegExp(r'^\d{6,12}$').hasMatch(id);
   }
 
+  /// Agrupa de 3 em 3 a partir da direita (36 569 852).
   static String formatId(String id) {
     final clean = normalizeId(id);
-    if (clean.length != 9) return clean;
-    return '${clean.substring(0, 3)} ${clean.substring(3, 6)} '
-        '${clean.substring(6, 9)}';
+    if (clean.isEmpty) return clean;
+    final parts = <String>[];
+    var rest = clean;
+    while (rest.length > 3) {
+      parts.insert(0, rest.substring(rest.length - 3));
+      rest = rest.substring(0, rest.length - 3);
+    }
+    parts.insert(0, rest);
+    return parts.join(' ');
   }
 
   Future<List<DvrClient>> load() async {
@@ -132,20 +149,27 @@ class DvrClientRegistry {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return <DvrClient>[];
       final clients = <DvrClient>[];
+      var migrou = false;
       for (final item in decoded) {
-        if (item is Map<String, dynamic>) {
-          final client = DvrClient.fromJson(item);
-          if (isValidId(client.id) && client.name.trim().isNotEmpty) {
-            clients.add(client);
-          }
-        } else if (item is Map) {
-          final client =
-              DvrClient.fromJson(Map<String, dynamic>.from(item));
-          if (isValidId(client.id) && client.name.trim().isNotEmpty) {
-            clients.add(client);
-          }
+        if (item is! Map) continue;
+        final client =
+            DvrClient.fromJson(Map<String, dynamic>.from(item));
+        // Regra do Rogério (15/12): atualização NUNCA apaga cadastro.
+        // Item com nome entra mesmo se o ID estiver estranho (o
+        // técnico corrige editando); só descarta item vazio de tudo.
+        // Antes, ID fora do padrão sumia da lista em silêncio e
+        // parecia que a atualização tinha apagado o cliente.
+        if (client.id.isEmpty && client.name.trim().isEmpty) continue;
+        if (clients.any((c) => c.id == client.id && c.id.isNotEmpty)) {
+          migrou = true; // duplicado pelo zero à esquerda: fica um só
+          continue;
         }
+        clients.add(client);
+        if ((item['id'] ?? '').toString() != client.id) migrou = true;
       }
+      // Migração silenciosa: regrava já normalizado (ex.: tira o zero
+      // à esquerda gravado por versões antigas).
+      if (migrou) await save(clients);
       return clients;
     } catch (e) {
       debugPrint('Falha ao ler o cadastro DVR: $e');
@@ -155,6 +179,13 @@ class DvrClientRegistry {
 
   Future<void> save(List<DvrClient> clients) async {
     final limited = clients.take(maxClients).toList();
+    // Rede de segurança: antes de gravar, guarda a lista anterior em
+    // 'dvr-clients-backup'. Se um dia uma gravação sair errada, o
+    // cadastro dos técnicos não se perde (regra de 15/12).
+    final anterior = bind.mainGetOptionSync(key: _optionKey);
+    if (anterior.isNotEmpty) {
+      await bind.mainSetOption(key: '$_optionKey-backup', value: anterior);
+    }
     await bind.mainSetOption(
       key: _optionKey,
       value: jsonEncode(limited.map((c) => c.toJson()).toList()),
@@ -172,9 +203,12 @@ class DvrClientRegistry {
     return clients;
   }
 
-  Future<List<DvrClient>> update(DvrClient client) async {
+  /// [oldId] é o ID como estava gravado antes da edição: sem ele,
+  /// corrigir o ID de um cliente (ex.: tirar o zero) não achava o
+  /// registro e a edição se perdia em silêncio (defeito de 15/12).
+  Future<List<DvrClient>> update(DvrClient client, {String? oldId}) async {
     final clients = await load();
-    final index = clients.indexWhere((c) => c.id == client.id);
+    final index = clients.indexWhere((c) => c.id == (oldId ?? client.id));
     if (index < 0) return clients;
     clients[index] = client;
     await save(clients);
