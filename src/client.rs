@@ -3949,9 +3949,9 @@ impl LoginConfigHandler {
     }
 
     pub fn get_conn_token(&self) -> Option<String> {
-        if self.password.is_empty() {
-            return None;
-        }
+        // MR Acesso Remoto: token também sem senha (modo clique) — é o
+        // session_id que prova ao host que a sessão do quad/grade é irmã
+        // da já autorizada. Sem ele cada quadrado pede aceite de novo.
         serde_json::to_string(&ConnToken {
             password: self.password.clone(),
             password_source: self.password_source.clone(),
