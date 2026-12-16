@@ -270,6 +270,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _cellError.value = null;
     _wrongPassword = false;
     ffi.ffiModel.mrCellMsgBoxHandler = _handleCellMsgBox;
+    ffi.ffiModel.mrFixedDisplay = true; // build 25: quadro fixo
     ffi.ffiModel.updateEventListener(ffi.sessionId, _client.id);
     ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       if (!mounted || _ffi != ffi) return;
