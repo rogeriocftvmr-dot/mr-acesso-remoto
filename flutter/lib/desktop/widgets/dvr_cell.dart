@@ -317,6 +317,8 @@ class _DvrCellState extends State<DvrCell> {
           color = Colors.amber;
           break;
         case DvrCellStatus.noProgress:
+        case DvrCellStatus.error:
+        case DvrCellStatus.needsPassword:
           color = const Color.fromARGB(255, 224, 79, 95);
           break;
         case DvrCellStatus.idle:
@@ -406,6 +408,8 @@ class _DvrCellState extends State<DvrCell> {
             showProgress: true,
           );
         case DvrCellStatus.noProgress:
+        case DvrCellStatus.error:
+        case DvrCellStatus.needsPassword:
           return _buildStateBody(
             'Não conectou',
             actionLabel: 'Tentar de novo',
