@@ -99,7 +99,8 @@ class _DvrClientsSheetState extends State<DvrClientsSheet> {
       return;
     }
     if (!DvrClientRegistry.isValidId(id)) {
-      setState(() => _error = 'O ID tem 9 dígitos (ex.: 36 569 852).');
+      setState(() => _error =
+          'Confira o ID: só números, do jeito que aparece no computador do cliente (ex.: 36 569 852). Não coloque zero na frente.');
       return;
     }
     if (_editingId == null &&
@@ -108,7 +109,7 @@ class _DvrClientsSheetState extends State<DvrClientsSheet> {
           'Cadastro cheio: no máximo ${DvrClientRegistry.maxClients} clientes.');
       return;
     }
-    if (_editingId == null && _model.clients.any((c) => c.id == id)) {
+    if (_model.clients.any((c) => c.id == id && c.id != _editingId)) {
       setState(() => _error = 'Este ID já está cadastrado.');
       return;
     }
@@ -139,7 +140,7 @@ class _DvrClientsSheetState extends State<DvrClientsSheet> {
             'Cliente cadastrado. A grade já tem 4 ao vivo: ele entra quando um quadro liberar.');
       }
     } else {
-      await _model.updateClient(client);
+      await _model.updateClient(client, oldId: _editingId);
     }
     if (!mounted) return;
     setState(() {
