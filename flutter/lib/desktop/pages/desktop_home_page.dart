@@ -13,7 +13,6 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
-import 'package:flutter_hbb/mobile/pages/role_picker_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -26,6 +25,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 import '../../license/license_page.dart';
 import '../../license/mr_license.dart';
+import '../../update/mr_update.dart';
 import '../widgets/button.dart';
 
 class DesktopHomePage extends StatefulWidget {
@@ -204,13 +204,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                          const Spacer(),
 _buildStatusPill(context),
                          const SizedBox(width: 12),
-          TextButton(
-            onPressed: _openRolePicker,
-            child: const Text('Trocar papel'),
-          ),
+                         _buildUpdatePill(context),
           _buildSupportButton(context),
-          if (bind.mainGetOptionSync(key: 'mr-role') == 'technician')
-            _buildDvrButton(context),
+          _buildDvrButton(context),
           IconButton(
             icon: const Icon(Icons.settings, color: MyTheme.hudCyan),
             tooltip: 'Configurações',
@@ -252,12 +248,60 @@ _buildStatusPill(context),
     });
   }
 
+  /// MR Acesso Remoto: aviso discreto de atualização na tela principal
+  /// do PC. O serviço de atualização já encontra a build nova sozinho
+  /// (MrUpdateService.latestUpdate, conferido a cada minuto); faltava
+  /// mostrar. Sem atualização, não ocupa espaço. Com atualização,
+  /// mostra nome/versão e o toque instala agora (mesma regra de sempre:
+  /// com sessão ativa, avisa e instala ao fechar a sessão).
+  Widget _buildUpdatePill(BuildContext context) {
+    return ValueListenableBuilder<MrUpdateInfo?>(
+      valueListenable: MrUpdateService.latestUpdate,
+      builder: (context, info, _) {
+        if (info == null) return const SizedBox.shrink();
+        final versao = info.versionName.isNotEmpty
+            ? 'versão ${info.versionName}'
+            : 'build ${info.build}';
+        return Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: InkWell(
+            onTap: () => MrUpdateService.startWindowsUpdate(context, info),
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: MyTheme.accent,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.system_update_alt,
+                      size: 16, color: Colors.black),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Atualização disponível: $versao — toque para atualizar',
+                    style: const TextStyle(
+                        color: Colors.black,
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildLicensePill(BuildContext context) {
       final expiraEm = LicenseService.storedExpiry();
     final agora = DateTime.now();
     final String texto;
     if (expiraEm == null || expiraEm.isBefore(agora)) {
-        texto = 'Licença vencida';
+        texto = expiraEm == null ? 'Ativar chave de técnico' : 'Chave vencida — renovar';
     } else {
         final dias = expiraEm.difference(agora).inDays;
       texto = dias == 1
@@ -285,7 +329,9 @@ _buildStatusPill(context),
             Widget _buildSupportButton(BuildContext context) {
                   return ElevatedButton.icon(
                                 onPressed: () async {
-        final isTecnico = bind.mainGetOptionSync(key: 'mr-role') != 'client';
+        // Com chave válida é técnico (suporte vai para a central);
+        // sem chave é cliente (vai para o WhatsApp do técnico dele).
+        final isTecnico = LicenseService.hasValidStoredKey();
         final nome = await _mrObterNomeCliente(context);
         if (nome == null || nome.trim().isEmpty) return;
         final id = gFFI.serverModel.serverId.text;
@@ -353,8 +399,8 @@ _buildStatusPill(context),
   Widget _buildDvrButton(BuildContext context) {
                   return ElevatedButton.icon(
                           onPressed: () async {
-                                    if (stateGlobal.svcStatus.value != SvcStatus.ready) {
-                                              showToast('Aguarde o serviço ficar pronto');
+                                    if (!LicenseService.hasValidStoredKey()) {
+                                              showToast('Para abrir o Painel DVR, ative sua chave de técnico no topo da tela inicial.');
                                               return;
                                     }
                                     await rustDeskWinManager.newDvrPanel();
@@ -385,18 +431,6 @@ _buildStatusPill(context),
             }
     
 
-  void _openRolePicker() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => RolePickerPage(
-          onPicked: () {
-            Navigator.of(context).pop();
-            Get.forceAppUpdate();
-          },
-        ),
-      ),
-    );
-  }
 
   Widget _buildYourComputerCard(BuildContext context) {
     final isIncomingOnly = bind.isIncomingOnly();
