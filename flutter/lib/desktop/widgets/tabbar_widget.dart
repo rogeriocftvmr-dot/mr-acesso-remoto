@@ -781,7 +781,7 @@ class WindowActionPanelState extends State<WindowActionPanel> {
             children: [
               if (widget.showMinimize && !isMacOS)
                 ActionIcon(
-                  message: 'Minimize',
+                  message: 'Minimizar',
                   icon: IconFont.min,
                   onTap: () {
                     if (widget.isMainWindow) {
@@ -795,8 +795,8 @@ class WindowActionPanelState extends State<WindowActionPanel> {
               if (widget.showMaximize && !isMacOS)
                 Obx(() => ActionIcon(
                       message: stateGlobal.isMaximized.isTrue
-                          ? 'Restore'
-                          : 'Maximize',
+                          ? 'Restaurar'
+                          : 'Maximizar',
                       icon: stateGlobal.isMaximized.isTrue
                           ? IconFont.restore
                           : IconFont.max,
@@ -807,7 +807,7 @@ class WindowActionPanelState extends State<WindowActionPanel> {
                     )),
               if (widget.showClose && !isMacOS)
                 ActionIcon(
-                  message: 'Close',
+                  message: 'Fechar',
                   icon: IconFont.close,
                   onTap: () async {
                     final res = await widget.onClose?.call() ?? true;
