@@ -262,15 +262,13 @@ class _ConnectionPageState extends State<ConnectionPage>
   @override
   Widget build(BuildContext context) {
     final isOutgoingOnly = bind.isOutgoingOnly();
-    // MR Acesso Remoto: papel escolhido na primeira abertura (mr-role).
-    // Cliente não vê o lado de conectar; técnico não vê o painel de status.
-    final mrRole = bind.mainGetOptionSync(key: 'mr-role');
-    final isMrClient = mrRole == 'client';
-    final isMrTechnician = mrRole == 'technician';
+    // MR Acesso Remoto: papel automático no PC — todo PC mostra
+    // "Seu Computador" (ID/senha) E o lado de conectar. Quem só
+    // recebe ignora o lado de conectar; a chave é pedida ao iniciar
+    // uma conexão (ver connect() em common.dart).
     return Column(
       children: [
-        if (!isMrClient)
-          Expanded(
+        Expanded(
               child: Column(
             children: [
               Row(
@@ -307,9 +305,9 @@ class _ConnectionPageState extends State<ConnectionPage>
             ],
           ).paddingOnly(left: 12.0)),
 
-        if (!isOutgoingOnly && !isMrTechnician) const Divider(height: 1),
+        if (!isOutgoingOnly) const Divider(height: 1),
 
-        if (!isOutgoingOnly && !isMrTechnician) OnlineStatusWidget()
+        if (!isOutgoingOnly) OnlineStatusWidget()
       ],
     );
   }
