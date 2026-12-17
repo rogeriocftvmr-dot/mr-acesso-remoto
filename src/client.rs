@@ -400,6 +400,11 @@ impl Client {
                 }
             }
             Ok(x) => {
+                // MR Acesso Remoto (build 28): guarda a rota que
+                // funcionou (direto/relay + transporte) para o token
+                // da sessão irmã reaproveitar sem tentar o resto.
+                interface.update_direct(Some(x.0 .1));
+                interface.get_lch().write().unwrap().mr_route_type = x.0 .4.to_owned();
                 // Set x.2 to true only in the connect() function to indicate that direct_failures needs to be updated; everywhere else it should be set to false.
                 if x.2 {
                     let direct_failures = interface.get_lch().read().unwrap().direct_failures;
@@ -529,7 +534,7 @@ impl Client {
             // ICE policy follows relay-by-POLICY, not force_relay: under WebSocket the
             // latter is set for the classic paths, but ICE opens its own sockets and may
             // still go direct - that is the only P2P path ws deployments have.
-            match WebRTCStream::new("", interface.is_policy_relay(), CONNECT_TIMEOUT).await {
+            match WebRTCStream::new("", interface.is_policy_relay(), 6000).await {
                 Ok(stream) => Some(stream),
                 Err(err) => {
                     log::warn!("webrtc offerer setup failed: {}", err);
@@ -587,7 +592,7 @@ impl Client {
             return race_transports_prefer_webrtc(
                 preferred_fut,
                 vec![fallback_fut],
-                Self::relay_fallback_delay_ms(),
+                Self::mr_relay_window_ms(&interface),
                 |result| result.0 .1,
             )
             .await;
@@ -610,6 +615,18 @@ impl Client {
     /// Relay-only ICE can then gather nothing. WebSocket does not: it tunnels only the signaling
     /// and relay legs, so the offer keeps full ICE and direct is exactly what it is there for.
     fn should_create_webrtc_offerer(interface: &impl Interface) -> bool {
+        // MR Acesso Remoto (build 28): irmã com rota provada não monta
+        // WebRTC à toa. Principal via relay clássico ou via punch
+        // UDP/TCP/IPv6: a irmã repete o mesmo caminho, sem ICE, sem
+        // answerer no host e sem janela de preferência. Só mantém
+        // WebRTC quando foi ele que conectou a principal.
+        {
+            let lc = interface.get_lch();
+            let lc = lc.read().unwrap();
+            if lc.mr_sibling && lc.mr_route_direct.is_some() && lc.mr_route_type != "WebRTC" {
+                return false;
+            }
+        }
         if !crate::get_webrtc_enabled() {
             return false;
         }
@@ -640,6 +657,44 @@ impl Client {
     /// milliseconds. Unparseable, zero or negative all mean "unset", so clearing the field
     /// restores the default instead of collapsing the delay and handing every race to the
     /// relay.
+    /// MR Acesso Remoto (build 28): janela para segurar um relay já
+    /// pronto esperando um direto. Irmã não espera: a rota da
+    /// principal já decidiu; se o relay chegou primeiro, é ele.
+    fn mr_relay_window_ms(interface: &impl Interface) -> u64 {
+        if interface.mr_sibling() {
+            600
+        } else {
+            Self::relay_fallback_delay_ms()
+        }
+    }
+
+    fn mr_webrtc_floor_ms(interface: &impl Interface) -> u64 {
+        if interface.mr_sibling() {
+            1800
+        } else {
+            Self::relay_fallback_delay_ms()
+        }
+    }
+
+    /// Orçamento de uma tentativa de relay (conectar no rendezvous,
+    /// esperar a resposta, conectar no relay). Antes era
+    /// CONNECT_TIMEOUT (18 s) em cada perna, até 3 tentativas.
+    fn mr_relay_budget_ms(interface: &impl Interface) -> u64 {
+        if interface.mr_sibling() {
+            4000
+        } else {
+            7000
+        }
+    }
+
+    fn mr_rendezvous_connect_ms(interface: &impl Interface) -> u64 {
+        if interface.mr_sibling() {
+            5000
+        } else {
+            8000
+        }
+    }
+
     fn relay_fallback_delay_ms() -> u64 {
         match LocalConfig::get_option(keys::OPTION_RELAY_FALLBACK_DELAY)
             .trim()
@@ -823,7 +878,8 @@ impl Client {
         // into_inner() once the stream is adopted into a connection attempt.
         let mut webrtc_offerer = webrtc_offerer.map(OffererGuard::new);
         let mut start = Instant::now();
-        let mut socket = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await;
+        let mut socket =
+            connect_tcp(&*rendezvous_server, Self::mr_rendezvous_connect_ms(&interface)).await;
         debug_assert!(!servers.contains(&rendezvous_server));
         let rtt = start.elapsed();
         log::debug!("TCP connection establishment time used: {:?}", rtt);
@@ -831,7 +887,7 @@ impl Client {
             log::info!("try the other servers: {:?}", servers);
             for server in servers {
                 let server = check_port(server, RENDEZVOUS_PORT);
-                socket = connect_tcp(&*server, CONNECT_TIMEOUT).await;
+                socket = connect_tcp(&*server, Self::mr_rendezvous_connect_ms(&interface)).await;
                 if socket.is_ok() {
                     rendezvous_server = server;
                     break;
@@ -881,7 +937,11 @@ impl Client {
                         err
                     );
                     webrtc_offerer = None;
-                    socket = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await?;
+                    socket = connect_tcp(
+                        &*rendezvous_server,
+                        Self::mr_rendezvous_connect_ms(&interface),
+                    )
+                    .await?;
                     my_addr = socket.local_addr();
                 }
             }
@@ -986,7 +1046,16 @@ impl Client {
             );
             socket.send(&msg_out).await?;
             // below timeout should not bigger than hbbs's connection timeout.
-            let attempt_deadline = Instant::now() + Duration::from_millis((i * 3000) as u64);
+            // MR Acesso Remoto (build 28): reenvia cedo em vez de
+            // esperar 3/6/9 s por tentativa (18 s no total). Irmã,
+            // com rota conhecida e host já acordado, é ainda mais
+            // curta. Reenviar é barato e cobre perda de pacote.
+            let attempt_ms: u64 = if interface.mr_sibling() {
+                [1200, 2000, 3000][(i - 1) as usize]
+            } else {
+                [2000, 3500, 5000][(i - 1) as usize]
+            };
+            let attempt_deadline = Instant::now() + Duration::from_millis(attempt_ms);
             loop {
                 let remaining = attempt_deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
@@ -1133,6 +1202,7 @@ impl Client {
                             &key,
                             conn_type,
                             my_addr.is_ipv4(),
+                            Self::mr_relay_budget_ms(&interface),
                         );
                         connect_futures.push(
                             async move {
@@ -1222,6 +1292,7 @@ impl Client {
                                     relay_server_rr,
                                     &rendezvous_server,
                                     !signed_id_pk.is_empty(),
+                                    Self::mr_relay_budget_ms(&interface),
                                     &key,
                                     &token,
                                     conn_type,
@@ -1460,6 +1531,18 @@ impl Client {
                 connect_timeout = MIN;
             }
         }
+        // MR Acesso Remoto (build 28): com relay disponível, direto
+        // que não responde em poucos segundos não segura a sessão.
+        // Antes, NAT assimétrico dos dois lados esperava
+        // CONNECT_TIMEOUT (18 s) antes de cair para o relay — era a
+        // maior espera isolada da conexão. Sem relay, mantém o
+        // tempo cheio (não há outro caminho).
+        if !relay_server.is_empty() {
+            let cap = if interface.mr_sibling() { 2500 } else { 4000 };
+            if connect_timeout > cap {
+                connect_timeout = cap;
+            }
+        }
         log::info!("peer address: {}, timeout: {}", peer, connect_timeout);
         let start = std::time::Instant::now();
 
@@ -1508,7 +1591,7 @@ impl Client {
                 // so a viable P2P path is not abandoned before it can complete; TCP/UDP keep the
                 // tighter timeout, so a working direct connection still wins immediately, and the
                 // relay fallback only waits the extra time when direct attempts all failed.
-                let webrtc_timeout = connect_timeout.max(Self::relay_fallback_delay_ms());
+                let webrtc_timeout = connect_timeout.max(Self::mr_webrtc_floor_ms(&interface));
                 async move {
                     raced.wait_connected(webrtc_timeout).await?;
                     // Resolve the pair here: a TURN win is relayed, not direct, and must be held
@@ -1526,7 +1609,7 @@ impl Client {
                 race_transports_prefer_webrtc(
                     webrtc_fut,
                     direct_futures,
-                    Self::relay_fallback_delay_ms(),
+                    Self::mr_relay_window_ms(&interface),
                     |r| r.3,
                 )
                 .await
@@ -1557,6 +1640,7 @@ impl Client {
                     relay_server.to_owned(),
                     rendezvous_server,
                     !signed_id_pk.is_empty(),
+                    Self::mr_relay_budget_ms(&interface),
                     key,
                     token,
                     conn_type,
@@ -1594,6 +1678,7 @@ impl Client {
                     relay_server.to_owned(),
                     rendezvous_server,
                     !signed_id_pk.is_empty(),
+                    Self::mr_relay_budget_ms(&interface),
                     key,
                     token,
                     conn_type,
@@ -1792,6 +1877,7 @@ impl Client {
         relay_server: String,
         rendezvous_server: &str,
         secure: bool,
+        budget_ms: u64,
         key: &str,
         token: &str,
         conn_type: ConnType,
@@ -1803,7 +1889,7 @@ impl Client {
 
         for i in 1..=3 {
             // use different socket due to current hbbs implementation requiring different nat address for each attempt
-            let mut socket = connect_tcp(rendezvous_server, CONNECT_TIMEOUT)
+            let mut socket = connect_tcp(rendezvous_server, budget_ms)
                 .await
                 .with_context(|| "Failed to connect to rendezvous server")?;
 
@@ -1834,7 +1920,7 @@ impl Client {
             socket.send(&msg_out).await?;
 
             if let Some(msg_in) =
-                crate::get_next_nonkeyexchange_msg(&mut socket, Some(CONNECT_TIMEOUT)).await
+                crate::get_next_nonkeyexchange_msg(&mut socket, Some(budget_ms)).await
             {
                 if let Some(rendezvous_message::Union::RelayResponse(rs)) = msg_in.union {
                     if !rs.refuse_reason.is_empty() {
@@ -1848,7 +1934,7 @@ impl Client {
         if !succeed {
             bail!("Timeout");
         }
-        Self::create_relay(peer, uuid, relay_server, key, conn_type, ipv4).await
+        Self::create_relay(peer, uuid, relay_server, key, conn_type, ipv4, budget_ms).await
     }
 
     /// Create a relay connection to the server.
@@ -1859,6 +1945,7 @@ impl Client {
         key: &str,
         conn_type: ConnType,
         ipv4: bool,
+        budget_ms: u64,
     ) -> ResultType<Stream> {
         crate::common::check_relay_uuid(&uuid)?;
         // The proxy's address family does not constrain the relay target.
@@ -1866,7 +1953,7 @@ impl Client {
         let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
         let mut conn = connect_tcp(
             ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
-            CONNECT_TIMEOUT,
+            budget_ms,
         )
         .await
         .with_context(|| "Failed to connect to relay server")?;
@@ -2823,6 +2910,16 @@ impl PasswordSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ConnToken {
+    // MR Acesso Remoto (build 28): a irmã (quad/grade/pool) sabe como a
+    // principal conectou e vai direto pelo mesmo caminho, sem gastar
+    // segundos tentando o caminho que já falhou. Token antigo sem
+    // estes campos continua válido (serde default).
+    #[serde(default)]
+    mr_sibling: bool,
+    #[serde(default)]
+    mr_direct: Option<bool>,
+    #[serde(default)]
+    mr_route: String,
     password: Vec<u8>,
     password_source: PasswordSource,
     session_id: u64,
@@ -2868,6 +2965,14 @@ pub struct LoginConfigHandler {
     // The peer-scoped part of it, and the only part that may be written back to the peer.
     pub peer_relay: bool,
     pub direct: Option<bool>,
+    // MR Acesso Remoto (build 28): sessão irmã transitória. Não grava
+    // configuração do cliente (qualidade/áudio/relay) por cima da
+    // principal e nasce em qualidade baixa, sem áudio, pela rota que
+    // a principal já provou.
+    pub mr_sibling: bool,
+    pub mr_route_direct: Option<bool>,
+    pub mr_route_type: String,
+    pub mr_disable_audio: Option<bool>,
     pub received: bool,
     switch_uuid: Option<String>,
     #[cfg(feature = "flutter")]
@@ -2968,10 +3073,23 @@ impl LoginConfigHandler {
             .map(|x| serde_json::from_str::<ConnToken>(&x).ok())
             .flatten();
         let mut sid = 0;
+        self.mr_sibling = false;
+        self.mr_route_direct = None;
+        self.mr_route_type = String::new();
+        self.mr_disable_audio = None;
         if let Some(token) = conn_token {
             sid = token.session_id;
             self.password = token.password; // use as last password
             self.password_source = token.password_source;
+            // Irmã só em sessão de tela: transferência de arquivo e
+            // port-forward com o mesmo token seguem como sempre.
+            if token.mr_sibling && conn_type == ConnType::DEFAULT_CONN {
+                self.mr_sibling = true;
+                self.mr_route_direct = token.mr_direct;
+                self.mr_route_type = token.mr_route;
+                // Nasce sem áudio; o quadrado em foco libera.
+                self.mr_disable_audio = Some(true);
+            }
         }
         if sid == 0 {
             sid = rand::random();
@@ -2989,7 +3107,13 @@ impl LoginConfigHandler {
         self.peer_relay =
             config::option2bool("force-always-relay", &self.get_option("force-always-relay"))
                 || force_relay;
-        self.policy_relay = self.peer_relay || Config::is_proxy();
+        // MR Acesso Remoto (build 28): principal foi relay, a irmã vai
+        // direto de relay, sem tentar punch. É TRANSITÓRIO: não entra
+        // em peer_relay, então handle_peer_info não grava
+        // force-always-relay no cliente (a principal continua livre
+        // para tentar direto na próxima vez).
+        let mr_sibling_relay = self.mr_sibling && self.mr_route_direct == Some(false);
+        self.policy_relay = self.peer_relay || Config::is_proxy() || mr_sibling_relay;
         self.force_relay = self.policy_relay || use_ws();
         if let Some((real_id, server, key)) = &self.other_server {
             let other_server_key = self.get_option("other-server-key");
@@ -3204,6 +3328,26 @@ impl LoginConfigHandler {
     // `toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn toggle_option(&mut self, name: String) -> Option<Message> {
+        // MR Acesso Remoto (build 28): áudio da irmã é transitório.
+        // Antes, mutar o quadrado gravava disable_audio na
+        // configuração do cliente e a próxima sessão principal
+        // nascia muda.
+        if self.mr_sibling && name == "disable-audio" {
+            let muted = !self.mr_disable_audio.unwrap_or(true);
+            self.mr_disable_audio = Some(muted);
+            let mut option = OptionMessage::default();
+            option.disable_audio = (if muted {
+                BoolOption::Yes
+            } else {
+                BoolOption::No
+            })
+            .into();
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            return Some(msg_out);
+        }
         let mut option = OptionMessage::default();
         let mut config = self.load_config();
         if name == "show-remote-cursor" {
@@ -3379,6 +3523,18 @@ impl LoginConfigHandler {
                 return None;
             }
         }
+        if self.mr_sibling {
+            // MR Acesso Remoto (build 28): primeiro quadro rápido.
+            // A irmã nasce em qualidade baixa e sem áudio; o quadrado
+            // em foco sobe a qualidade e libera o som depois. Antes
+            // ela nascia na qualidade salva da principal (quadro
+            // grande no relay) e só baixava depois da primeira imagem.
+            let mut msg = OptionMessage::new();
+            msg.image_quality = ImageQuality::Low.into();
+            msg.disable_audio = BoolOption::Yes.into();
+            msg.supported_decoding = MessageField::some(self.get_supported_decoding());
+            return Some(msg);
+        }
         let q = self.image_quality.clone();
         if let Some(q) = self.get_image_quality_enum(&q, ignore_default) {
             msg.image_quality = q.into();
@@ -3479,6 +3635,9 @@ impl LoginConfigHandler {
     // `get_toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn get_toggle_option(&self, name: &str) -> bool {
+        if self.mr_sibling && name == "disable-audio" {
+            return self.mr_disable_audio.unwrap_or(true);
+        }
         if name == "show-remote-cursor" {
             self.config.show_remote_cursor.v
         } else if name == "lock-after-session-end" {
@@ -3574,9 +3733,13 @@ impl LoginConfigHandler {
             msg_out.set_misc(misc);
             res = Some(msg_out);
         }
-        let mut config = self.load_config();
-        config.image_quality = value;
-        self.save_config(config);
+        // MR Acesso Remoto (build 28): qualidade do quadrado não
+        // sobrescreve a qualidade salva da sessão principal.
+        if !self.mr_sibling {
+            let mut config = self.load_config();
+            config.image_quality = value;
+            self.save_config(config);
+        }
         res
     }
 
@@ -3669,6 +3832,13 @@ impl LoginConfigHandler {
             self.version = hbb_common::get_version_number(&pi.version);
         }
         self.features = pi.features.clone().into_option();
+        if self.mr_sibling {
+            // MR Acesso Remoto (build 28): irmã não grava nada na
+            // configuração do cliente (senha, relay, teclado): quem
+            // manda é a sessão principal.
+            self.supported_encoding = pi.encoding.clone().unwrap_or_default();
+            return;
+        }
         let serde = PeerInfoSerde {
             username: pi.username.clone(),
             hostname: pi.hostname.clone(),
@@ -3953,6 +4123,9 @@ impl LoginConfigHandler {
         // session_id que prova ao host que a sessão do quad/grade é irmã
         // da já autorizada. Sem ele cada quadrado pede aceite de novo.
         serde_json::to_string(&ConnToken {
+            mr_sibling: self.conn_type == ConnType::DEFAULT_CONN,
+            mr_direct: self.direct,
+            mr_route: self.mr_route_type.clone(),
             password: self.password.clone(),
             password_source: self.password_source.clone(),
             session_id: self.session_id,
@@ -4967,6 +5140,11 @@ pub trait Interface: Send + Clone + 'static + Sized {
 
     fn is_policy_relay(&self) -> bool {
         self.get_lch().read().unwrap().policy_relay
+    }
+
+    /// MR Acesso Remoto (build 28): sessão irmã do quad/grade/pool.
+    fn mr_sibling(&self) -> bool {
+        self.get_lch().read().unwrap().mr_sibling
     }
 
     fn get_switch_code(&self) -> String {
