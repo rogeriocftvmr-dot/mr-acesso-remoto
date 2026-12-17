@@ -680,12 +680,14 @@ impl Client {
     /// Orçamento de uma tentativa de relay (conectar no rendezvous,
     /// esperar a resposta, conectar no relay). Antes era
     /// CONNECT_TIMEOUT (18 s) em cada perna, até 3 tentativas.
-    fn mr_relay_budget_ms(interface: &impl Interface) -> u64 {
-        if interface.mr_sibling() {
-            4000
-        } else {
-            7000
-        }
+    fn mr_relay_budget_ms(_interface: &impl Interface) -> u64 {
+        // Build 29: irmã com o mesmo orçamento da principal. Os 4 s
+        // da build 28 apertavam justamente a perna que depende do
+        // host responder pelo rendezvous (Ohio, 3 irmãs ao mesmo
+        // tempo): estourar aqui faz o cliente pedir outro relay com
+        // outro uuid e deixa conexão não autorizada pendurada no
+        // host até o timeout dela, ocupando o teto por endereço.
+        7000
     }
 
     fn mr_rendezvous_connect_ms(interface: &impl Interface) -> u64 {
@@ -1048,11 +1050,18 @@ impl Client {
             socket.send(&msg_out).await?;
             // below timeout should not bigger than hbbs's connection timeout.
             // MR Acesso Remoto (build 28): reenvia cedo em vez de
-            // esperar 3/6/9 s por tentativa (18 s no total). Irmã,
-            // com rota conhecida e host já acordado, é ainda mais
-            // curta. Reenviar é barato e cobre perda de pacote.
+            // esperar 3/6/9 s por tentativa (18 s no total).
+            // Build 29: a irmã NÃO reenvia em 1,2 s. Reenviar punch
+            // não é barato quando a rota é relay: cada reenvio faz o
+            // host criar outra conexão de relay (outro uuid) que fica
+            // não autorizada esperando o cliente entrar nela, até o
+            // timeout de handshake do host. Com 3 irmãs ao mesmo
+            // tempo, os reenvios enchem o teto de conexões não
+            // autorizadas por endereço no host e as tentativas
+            // seguintes passam a ser recusadas. 2,5 s cobre a ida e
+            // volta rendezvous -> host -> rendezvous com folga.
             let attempt_ms: u64 = if interface.mr_sibling() {
-                [1200, 2000, 3000][(i - 1) as usize]
+                [2500, 4000, 5000][(i - 1) as usize]
             } else {
                 [2000, 3500, 5000][(i - 1) as usize]
             };
