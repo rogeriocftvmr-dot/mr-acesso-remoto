@@ -3090,11 +3090,15 @@ impl Connection {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            if self.has_authorized_sibling()
-                && (lr.password.is_empty()
-                    || self.is_recent_session(false)
-                    || self.validate_password(allow_logon_screen_password))
-            {
+            // Build 29: a prova da irmã é a SessionKey completa com a
+            // principal viva (ver has_authorized_sibling), e só ela.
+            // Exigir também senha vazia/válida era incoerente — quem
+            // conhece o session_id já podia mandar senha vazia — e
+            // derrubava a irmã legítima quando o login carregava uma
+            // senha salva velha ou temporária já rotacionada depois
+            // que a principal entrou por clique: caía em "senha
+            // errada"/aceite dentro do quadrado, sem imagem.
+            if self.has_authorized_sibling() {
                 // Sessão irmã (quad/grade/pool) de uma já autorizada e
                 // viva: sem novo clique no CM e sem gastar a senha
                 // temporária.
