@@ -573,6 +573,7 @@ impl Client {
         // TCP punching closes the rendezvous socket before binding a new connection to the same
         // local address; a WebRTC ICE bridge would retain that socket and break the port reuse.
         // The preferred request retains its own socket for WebRTC signaling.
+        let relay_window_ms = Self::mr_relay_window_ms(&interface);
         let fallback_fut = Self::_start_inner(
             peer.to_owned(),
             key.to_owned(),
@@ -592,7 +593,7 @@ impl Client {
             return race_transports_prefer_webrtc(
                 preferred_fut,
                 vec![fallback_fut],
-                Self::mr_relay_window_ms(&interface),
+                relay_window_ms,
                 |result| result.0 .1,
             )
             .await;
