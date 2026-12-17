@@ -17,8 +17,11 @@
 //
 // Copiar numa tela e colar na outra: ao abrir, liga
 // allow-sync-clipboard-between-sessions e devolve o valor anterior ao
-// fechar (igual ao quad do celular). Arrastar pasta entre quadrados NÃO
-// entra: depende do coordenador de transferência (obra própria).
+// fechar (igual ao quad do celular). Pasta/arquivo entre quadrados
+// (build 28) é pelo botão de transferência, pela alça de arrastar da
+// mini-barra ou arrastando do Explorador: baixa para este PC e daqui
+// sobe para os destinos — não existe cliente -> cliente direto, e a
+// tela diz isso.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -29,6 +32,8 @@ import '../../consts.dart';
 import '../../models/dvr_client_registry.dart';
 import '../../models/platform_model.dart';
 import '../../models/quad_model.dart';
+import '../../models/quad_transfer.dart';
+import '../../common/widgets/quad_transfer_sheet.dart';
 import '../../update/mr_update.dart';
 import '../widgets/quad_cell_desktop.dart';
 
@@ -97,6 +102,9 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
 
   @override
   void dispose() {
+    // Build 28: fechar o quad cancela transferências, fecha as
+    // sessões auxiliares e apaga a cópia temporária deste PC.
+    unawaited(MrQuadTransferHub.instance.closeAll());
     MrUpdateService.sessionEnded();
     final anterior = _clipboardSyncAnterior;
     if (anterior != null && anterior != 'Y') {
@@ -115,6 +123,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
       body: Column(
         children: [
           _buildTopBar(context),
+          const MrQuadClipboardBar(),
           Expanded(child: _buildGrid()),
         ],
       ),
