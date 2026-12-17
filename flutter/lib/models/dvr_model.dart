@@ -58,6 +58,12 @@ class MrSiblingTokens {
       _byPeer[peerId.replaceAll(' ', '')] = token;
     }
   }
+
+  /// Build 28: sessão principal fechou, o token morre junto (irmã não
+  /// herda autorização de sessão que não existe mais).
+  static void forget(String peerId) {
+    _byPeer.remove(peerId.replaceAll(' ', ''));
+  }
 }
 
 /// Um lugar na grade: o cliente + se a sessão está montada + quantas vezes
@@ -229,7 +235,12 @@ class DvrModel {
         if (!client.selected) continue;
         if (cellConnected[client.id] == true) continue;
         if (!connectClient(client)) break;
-        await Future.delayed(const Duration(milliseconds: 500));
+        // Build 28: no celular, todos ao mesmo tempo (senha/erro ficam
+        // dentro de cada quadro, não empilham mais). No PC mantém um
+        // respiro curto entre quadros da grade grande.
+        if (!_isMobile) {
+          await Future.delayed(const Duration(milliseconds: 150));
+        }
       }
     }();
   }
