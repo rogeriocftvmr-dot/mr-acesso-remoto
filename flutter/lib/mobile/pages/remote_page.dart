@@ -20,6 +20,7 @@ import '../../common/widgets/dialog.dart';
 import '../../common/widgets/remote_input.dart';
 import '../../models/input_model.dart';
 import '../../models/model.dart';
+import '../../models/mr_session_pool.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../update/mr_update.dart';
@@ -151,6 +152,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
+      // Build 28 — conexão quase instantânea: a principal já foi
+      // autorizada e tem imagem, então os monitores do quad já
+      // conectam em segundo plano (irmãs, qualidade baixa, sem
+      // áudio, pela rota que esta sessão provou). Abrir o quad
+      // depois é só adotar sessão com imagem pronta. Sem token não
+      // aquece nada. Espera 1,2 s para a principal estabilizar
+      // antes de o serviço de vídeo do monitor reiniciar com a
+      // entrada da primeira irmã.
+      Timer(const Duration(milliseconds: 1200), () {
+        if (!mounted || gFFI.closed) return;
+        MrSessionPool.prewarm(
+          peerId: widget.id,
+          displayCount: gFFI.ffiModel.pi.displays.length,
+          connToken: bind.sessionGetConnToken(sessionId: gFFI.sessionId),
+        );
+      });
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
       if (gFFI.recordingModel.start) {
@@ -201,6 +218,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
     unawaited(bind.sessionClose(sessionId: sessionId));
+    // Principal fechou: as irmãs aquecidas deste cliente fecham
+    // junto, na hora. Autorização herdada não sobrevive à principal.
+    MrSessionPool.closePeer(widget.id);
     MrKeepalive.release();
     MrUpdateService.sessionEnded();
     // https://github.com/flutter/flutter/issues/64935
