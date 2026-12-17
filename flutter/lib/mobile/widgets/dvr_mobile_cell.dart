@@ -17,6 +17,7 @@ import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/mr_session_pool.dart';
 import '../../models/platform_model.dart';
+import 'mr_cursor_overlay.dart';
 
 /// Um quadro da grade DVR no celular.
 ///
@@ -34,16 +35,54 @@ import '../../models/platform_model.dart';
 /// diálogo de senha da própria sessão aparece por cima da grade (por
 /// isso o "Logar todos" monta os quadros um a um). Depois, a senha
 /// guardada entra sozinha.
+/// Build 30: ações que a barra de funções do Painel DVR (igual à
+/// da sessão única e à do quad) dispara no quadro comandado.
+class DvrCellActions {
+  final VoidCallback toggleKeyboard;
+  final VoidCallback toggleMouseMode;
+  final bool Function() isMouseMode;
+  final VoidCallback clickLeft;
+  final VoidCallback clickRight;
+  final VoidCallback scrollUp;
+  final VoidCallback scrollDown;
+  final void Function(int monitor) switchDisplay;
+  final int Function() displayCount;
+  final int Function() currentDisplay;
+  final VoidCallback openFullSession;
+  final VoidCallback disconnect;
+
+  const DvrCellActions({
+    required this.toggleKeyboard,
+    required this.toggleMouseMode,
+    required this.isMouseMode,
+    required this.clickLeft,
+    required this.clickRight,
+    required this.scrollUp,
+    required this.scrollDown,
+    required this.switchDisplay,
+    required this.displayCount,
+    required this.currentDisplay,
+    required this.openFullSession,
+    required this.disconnect,
+  });
+}
+
 class DvrMobileCell extends StatefulWidget {
   final DvrClient client;
   final DvrSlot slot;
   final DvrModel model;
+
+  /// Build 30: entrega as ações deste quadro para a barra de
+  /// funções do painel (null ao desmontar).
+  final void Function(String clientId, DvrCellActions? actions)?
+      onActionsReady;
 
   const DvrMobileCell({
     Key? key,
     required this.client,
     required this.slot,
     required this.model,
+    this.onActionsReady,
   }) : super(key: key);
 
   @override
@@ -77,7 +116,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   Widget _buildPasswordBody(String label) {
     return Container(
-      color: Colors.black,
+      color: MyTheme.hudPanel,
       child: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(14),
@@ -112,10 +151,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
               const SizedBox(height: 12),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                    backgroundColor: MyTheme.accent),
+                    backgroundColor: MyTheme.hudCyan),
                 onPressed: _submitPassword,
                 child: const Text('Conectar',
-                    style: TextStyle(color: Colors.black)),
+                    style: TextStyle(color: MyTheme.hudBg)),
               ),
             ],
           ),
@@ -138,8 +177,14 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   bool _resettingText = false;
 
   // Toque na tela cheia.
+  /// Build 30: modo mouse/trackpad (padrão) igual ao quad: arrastar
+  /// movimenta o cursor visível, toque clica nele, segurar+arrastar
+  /// seleciona, dois toques voltam à grade. Toque direto é opção.
+  bool _mouseMode = true;
+  final ValueNotifier<Offset?> _cursorRemotePos = ValueNotifier(null);
   final Map<int, Offset> _pointers = {};
   Timer? _longPressTimer;
+  Timer? _singleTapTimer;
   Offset? _downPos;
   bool _dragging = false;
   bool _rightClicked = false;
@@ -152,6 +197,25 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   @override
   void initState() {
     super.initState();
+    widget.onActionsReady?.call(
+      _client.id,
+      DvrCellActions(
+        toggleKeyboard: _toggleKeyboardFromBar,
+        toggleMouseMode: () {
+          if (mounted) setState(() => _mouseMode = !_mouseMode);
+        },
+        isMouseMode: () => _mouseMode,
+        clickLeft: () => _tapAtCursor(MouseButtons.left),
+        clickRight: () => _tapAtCursor(MouseButtons.right),
+        scrollUp: () => _ffi?.inputModel.scroll(-1),
+        scrollDown: () => _ffi?.inputModel.scroll(1),
+        switchDisplay: (monitor) => _entry?.switchDisplay(monitor),
+        displayCount: () => _entry?.displayCount ?? 0,
+        currentDisplay: () => _entry?.currentDisplay ?? 0,
+        openFullSession: _openFullSession,
+        disconnect: _disconnect,
+      ),
+    );
     if (widget.slot.mounted) {
       _acquire();
     }
@@ -171,6 +235,8 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
         ffi.inputModel.enterOrLeave(true);
         entry.unmuteAudio();
         entry.setQuality(kRemoteImageQualityBalanced);
+        // Build 30: tela cheia não nasce preta.
+        entry.requestRefresh();
       } else {
         entry.muteAudio();
         entry.setQuality(kRemoteImageQualityLow);
@@ -200,8 +266,11 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   @override
   void dispose() {
+    widget.onActionsReady?.call(_client.id, null);
     _clockTimer?.cancel();
     _longPressTimer?.cancel();
+    _singleTapTimer?.cancel();
+    _cursorRemotePos.dispose();
     _focusedWorker?.dispose();
     _textController.dispose();
     _passwordController.dispose();
@@ -301,7 +370,56 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     final ffi = _ffi;
     final remote = _toRemote(local);
     if (ffi == null || remote == null) return;
+    _cursorRemotePos.value = remote;
     ffi.inputModel.moveMouse(remote.dx, remote.dy);
+  }
+
+  /// Modo mouse: anda o cursor pelo deslocamento do dedo
+  /// (trackpad, leve aceleração), sem apertar botão.
+  void _moveCursorBy(Offset deltaLocal) {
+    final ffi = _ffi;
+    final image = ffi?.imageModel.image;
+    if (ffi == null || image == null) return;
+    final fit = _fitRect(_bodySize, image);
+    if (fit == null || fit.isEmpty) return;
+    final rect = ffi.ffiModel.rect;
+    final originX = rect?.left ?? 0;
+    final originY = rect?.top ?? 0;
+    final remoteW = rect?.width ?? image.width.toDouble();
+    final remoteH = rect?.height ?? image.height.toDouble();
+    final current = _cursorRemotePos.value ??
+        (ffi.cursorModel.offset.dx < -9000
+            ? Offset(originX + remoteW / 2, originY + remoteH / 2)
+            : ffi.cursorModel.offset);
+    const gain = 1.7;
+    final next = Offset(
+      (current.dx + deltaLocal.dx / fit.width * remoteW * gain)
+          .clamp(originX, originX + remoteW - 1),
+      (current.dy + deltaLocal.dy / fit.height * remoteH * gain)
+          .clamp(originY, originY + remoteH - 1),
+    );
+    _cursorRemotePos.value = next;
+    ffi.inputModel.moveMouse(next.dx, next.dy);
+  }
+
+  void _tapAtCursor(MouseButtons button) {
+    final ffi = _ffi;
+    if (ffi == null) return;
+    final pos = _cursorRemotePos.value;
+    if (pos != null) ffi.inputModel.moveMouse(pos.dx, pos.dy);
+    ffi.inputModel.tap(button);
+  }
+
+  /// Teclado pela barra: abre em tela cheia primeiro, se preciso.
+  void _toggleKeyboardFromBar() {
+    if (!_focused) {
+      _model.focusedCellId.value = _client.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_keyboardOpen) _toggleKeyboard();
+      });
+      return;
+    }
+    _toggleKeyboard();
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -309,6 +427,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     if (_pointers.length == 2) {
       // Segundo dedo: cancela clique/arrasto e vira rolagem.
       _longPressTimer?.cancel();
+      _singleTapTimer?.cancel();
       if (_dragging) {
         _ffi?.inputModel.tapUp(MouseButtons.left);
         _dragging = false;
@@ -320,13 +439,17 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _downPos = event.localPosition;
     _dragging = false;
     _rightClicked = false;
-    _moveTo(event.localPosition);
-    // Segurar sem mexer = clique direito.
+    if (!_mouseMode) _moveTo(event.localPosition);
+    // Segurar sem mexer = clique direito (no cursor, no modo mouse).
     _longPressTimer?.cancel();
     _longPressTimer = Timer(const Duration(milliseconds: 500), () {
       if (!mounted || _dragging || _pointers.length != 1) return;
       _rightClicked = true;
-      _ffi?.inputModel.tap(MouseButtons.right);
+      if (_mouseMode) {
+        _tapAtCursor(MouseButtons.right);
+      } else {
+        _ffi?.inputModel.tap(MouseButtons.right);
+      }
     });
   }
 
@@ -343,9 +466,31 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       }
       return;
     }
-    if (_pointers.length != 1 || _rightClicked) return;
+    if (_pointers.length != 1) return;
     final down = _downPos;
     if (down == null) return;
+    if (_mouseMode && _rightClicked && !_dragging) {
+      if ((event.localPosition - down).distance > 12) {
+        _dragging = true;
+        final pos = _cursorRemotePos.value;
+        if (pos != null) _ffi?.inputModel.moveMouse(pos.dx, pos.dy);
+        _ffi?.inputModel.tapDown(MouseButtons.left);
+      }
+      return;
+    }
+    if (_mouseMode && _dragging) {
+      if (previous != null) {
+        _moveCursorBy(event.localPosition - previous);
+      }
+      return;
+    }
+    if (_rightClicked) return;
+    if (_mouseMode && !_dragging) {
+      if (previous != null) {
+        _moveCursorBy(event.localPosition - previous);
+      }
+      return;
+    }
     if (!_dragging && (event.localPosition - down).distance > 10) {
       // Mexeu: vira arrasto (botão esquerdo apertado onde começou).
       _longPressTimer?.cancel();
@@ -362,13 +507,28 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _longPressTimer?.cancel();
     if (!wasSingle) return;
     if (_dragging) {
-      _moveTo(event.localPosition);
+      if (!_mouseMode) _moveTo(event.localPosition);
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     } else if (!_rightClicked) {
-      // Toque simples: clica onde tocou.
-      _moveTo(event.localPosition);
-      _ffi?.inputModel.tap(MouseButtons.left);
+      // Build 30: dois toques voltam à grade sem reconectar; toque
+      // simples espera 250 ms e clica (no cursor, no modo mouse;
+      // onde tocou, no toque direto).
+      final pos = event.localPosition;
+      if (_singleTapTimer?.isActive ?? false) {
+        _singleTapTimer?.cancel();
+        _model.focusedCellId.value = null;
+      } else {
+        _singleTapTimer = Timer(const Duration(milliseconds: 250), () {
+          if (!mounted) return;
+          if (_mouseMode) {
+            _tapAtCursor(MouseButtons.left);
+          } else {
+            _moveTo(pos);
+            _ffi?.inputModel.tap(MouseButtons.left);
+          }
+        });
+      }
     }
     _downPos = null;
     _rightClicked = false;
@@ -453,18 +613,26 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       final focused = _focused;
       return Container(
         decoration: BoxDecoration(
-          color: Colors.black,
+          color: MyTheme.hudPanel,
           border: Border.all(
-            color: focused ? MyTheme.accent : MyTheme.hudBorderCyan,
+            color: focused ? const Color(0xFF8B5CF6) : MyTheme.hudBorderCyan,
             width: focused ? 2.0 : 1.0,
           ),
           borderRadius: BorderRadius.circular(6),
         ),
-        child: Column(
-          children: [
-            _buildMiniBar(focused),
-            Expanded(child: _buildBody(focused)),
-          ],
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: Stack(
+            children: [
+              Positioned.fill(child: _buildBody(focused)),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: _buildMiniBar(focused),
+              ),
+            ],
+          ),
         ),
       );
     });
@@ -511,7 +679,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   Widget _buildMiniBar(bool focused) {
     return Container(
-      color: MyTheme.hudPanel,
+      color: MyTheme.hudPanel.withOpacity(0.88),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
         children: [
@@ -541,6 +709,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
                   style: TextStyle(color: Colors.grey[400], fontSize: 12),
                 )),
           if (focused) ...[
+            _miniBarButton(
+              _mouseMode ? Icons.mouse : Icons.touch_app,
+              _mouseMode
+                  ? 'Mouse — tocar para toque direto'
+                  : 'Toque direto — tocar para mouse',
+              () => setState(() => _mouseMode = !_mouseMode),
+            ),
             _miniBarButton(Icons.keyboard, 'Teclado', _toggleKeyboard),
             _miniBarButton(
               Icons.open_in_full,
@@ -599,7 +774,17 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
             fit: StackFit.expand,
             children: [
               _buildImage(focused),
-              if (_status.value == DvrCellStatus.connecting)
+              if (_ffi != null)
+                Positioned.fill(
+                  child: MrCursorOverlay(
+                    ffi: _ffi!,
+                    bodySize: _bodySize,
+                    fitRect: _fitRect,
+                    localRemotePos: _cursorRemotePos,
+                  ),
+                ),
+              if (_status.value == DvrCellStatus.connecting ||
+                  _ffi?.imageModel.image == null)
                 _buildConnectingOverlay(),
               if (focused && _keyboardOpen) _buildHiddenKeyboardField(),
             ],
@@ -611,7 +796,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   Widget _buildImage(bool focused) {
     final ffi = _ffi;
-    if (ffi == null) return Container(color: Colors.black);
+    if (ffi == null) return Container(color: MyTheme.hudPanel);
     final image = AnimatedBuilder(
       animation: ffi.imageModel,
       builder: (context, _) => CustomPaint(
@@ -640,7 +825,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   Widget _buildConnectingOverlay() {
     return Container(
-      color: Colors.black54,
+      color: MyTheme.hudPanel54,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -650,7 +835,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
               height: 24,
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: MyTheme.accent,
+                color: MyTheme.hudCyan,
               ),
             ),
             const SizedBox(height: 10),
@@ -688,7 +873,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     VoidCallback? onAction,
   }) {
     return Container(
-      color: Colors.black,
+      color: MyTheme.hudPanel,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -728,12 +913,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
                     const SizedBox(height: 12),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: MyTheme.accent,
+                        backgroundColor: MyTheme.hudCyan,
                       ),
                       onPressed: onAction,
                       child: Text(
                         actionLabel,
-                        style: const TextStyle(color: Colors.black),
+                        style: const TextStyle(color: MyTheme.hudPanel),
                       ),
                     ),
                   ],
@@ -767,7 +952,7 @@ class _DvrImagePainter extends CustomPainter {
       img,
       src,
       dst,
-      Paint()..filterQuality = FilterQuality.medium,
+      Paint()..filterQuality = FilterQuality.high,
     );
   }
 
