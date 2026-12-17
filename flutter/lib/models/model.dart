@@ -1418,9 +1418,13 @@ class FfiModel with ChangeNotifier {
       if (optLocal != '') {
         _touchMode = optLocal == 'Y';
       } else {
-        final optSession = await bind.sessionGetOption(
-            sessionId: sessionId, arg: kOptionTouchMode);
-        _touchMode = optSession != '';
+        // Build 30: padrão é MODO MOUSE (trackpad) no celular: o
+        // dedo movimenta o cursor visível e o toque clica onde o
+        // cursor está. Antes nascia em modo toque direto e arrastar
+        // o dedo selecionava texto na tela do cliente, sem cursor
+        // para acompanhar. Quem preferir toque direto troca no
+        // botão de mouse da barra (fica guardado nesta opção).
+        _touchMode = false;
       }
     }
     if (isMobile) {
