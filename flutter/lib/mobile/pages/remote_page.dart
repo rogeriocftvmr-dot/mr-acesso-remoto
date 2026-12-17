@@ -732,13 +732,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   icon: Icon(Icons.keyboard),
                                   tooltip: 'Teclado',
                                   onPressed: openKeyboard),
+                              // Build 30: um toque troca mouse/trackpad
+                              // <-> toque direto (e guarda a escolha);
+                              // segurar abre a ajuda de gestos.
                               IconButton(
-                                color: Colors.white,
+                                color: gFFI.ffiModel.touchMode
+                                    ? Colors.white
+                                    : MyTheme.hudCyan,
                                 icon: Icon(gFFI.ffiModel.touchMode
                                     ? Icons.touch_app
                                     : Icons.mouse),
-                                onPressed: () => setState(
-                                    () => _showGestureHelp = !_showGestureHelp),
+                                tooltip: gFFI.ffiModel.touchMode
+                                    ? 'Toque direto — tocar para usar o mouse'
+                                    : 'Mouse — tocar para usar toque direto',
+                                onPressed: () => setState(() {
+                                  gFFI.ffiModel.toggleTouchMode();
+                                  bind.mainSetLocalOption(
+                                    key: kOptionTouchMode,
+                                    value:
+                                        gFFI.ffiModel.touchMode ? 'Y' : 'N',
+                                  );
+                                  _showGestureHelp = false;
+                                }),
                               ),
                             ]) +
                   (isWeb
@@ -1457,7 +1472,19 @@ class CursorPaint extends StatelessWidget {
       hoty = preForbiddenCursor.image!.height / 2;
     }
     if (image == null) {
-      return Offstage();
+      // Build 30: sem imagem de cursor vinda do cliente, desenha a
+      // seta própria na posição do cursor — nunca fica sem cursor
+      // visível na tela (era o "mouse não aparece" do teste).
+      final adjust0 = c.getAdjustY();
+      final cx = m.x < -9000
+          ? c.x + c.getDisplayWidth() * s / 2
+          : c.x + m.x * s;
+      final cy = m.y < -9000
+          ? c.y + adjust0 + c.getDisplayHeight() * s / 2
+          : c.y + adjust0 + m.y * s;
+      return CustomPaint(
+        painter: _MrFallbackCursorPainter(tip: Offset(cx, cy)),
+      );
     }
 
     final minSize = 12.0;
@@ -1477,6 +1504,48 @@ class CursorPaint extends StatelessWidget {
           scale: s2),
     );
   }
+}
+
+/// Build 30: seta de reserva da sessão única (mesmo desenho das
+/// células do quad/DVR): branca, contorno escuro, brilho ciano.
+class _MrFallbackCursorPainter extends CustomPainter {
+  final Offset tip;
+  const _MrFallbackCursorPainter({required this.tip});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const h = 26.0;
+    const w = 17.0;
+    final path = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(tip.dx, tip.dy + h)
+      ..lineTo(tip.dx + w * 0.42, tip.dy + h * 0.72)
+      ..lineTo(tip.dx + w * 0.62, tip.dy + h * 1.02)
+      ..lineTo(tip.dx + w * 0.82, tip.dy + h * 0.92)
+      ..lineTo(tip.dx + w * 0.60, tip.dy + h * 0.64)
+      ..lineTo(tip.dx + w, tip.dy + h * 0.64)
+      ..close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = MyTheme.hudCyan.withOpacity(0.45)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+    );
+    canvas.drawPath(path, Paint()..color = Colors.white);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeJoin = StrokeJoin.round
+        ..color = const Color(0xFF0B1220),
+    );
+    canvas.drawCircle(tip, 1.8, Paint()..color = MyTheme.hudCyan);
+  }
+
+  @override
+  bool shouldRepaint(_MrFallbackCursorPainter oldDelegate) =>
+      oldDelegate.tip != tip;
 }
 
 void showOptions(
