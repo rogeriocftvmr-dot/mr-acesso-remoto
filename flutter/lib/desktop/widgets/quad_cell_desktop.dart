@@ -29,6 +29,7 @@
 //   patch-09 (input_model.dart, sessões mrFixedDisplay).
 import 'dart:async';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -38,6 +39,8 @@ import '../../models/dvr_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/quad_model.dart';
+import '../../models/quad_transfer.dart';
+import '../../common/widgets/quad_transfer_sheet.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart'
     as desktop_remote;
 import '../widgets/remote_toolbar.dart';
@@ -78,6 +81,15 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   @override
   void initState() {
     super.initState();
+    // Build 28: quadrado registrado no coordenador de transferência
+    // (copiar daqui / colar aqui / enviar para todos / arrastar).
+    MrQuadTransferHub.instance.registerCell(MrQuadCellRef(
+      index: widget.index,
+      label: _spec.label,
+      peerId: _spec.peerId,
+      ffi: () => _ffi,
+      connected: () => _status.value == DvrCellStatus.connected,
+    ));
     _startProgressWatch();
     // O som segue o quadrado selecionado (mouse em cima), igual à grade
     // DVR: quem ficou para trás cala, o selecionado volta a falar.
@@ -95,6 +107,7 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
 
   @override
   void dispose() {
+    MrQuadTransferHub.instance.unregisterCell(widget.index);
     _progressTimer?.cancel();
     _selectedWorker?.dispose();
     super.dispose();
@@ -274,6 +287,43 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
             () => _model.focusedIndex.value =
                 _isFocused ? null : widget.index,
           ),
+          _miniBarButton(
+            Icons.drive_folder_upload,
+            'Transferir pasta/arquivo',
+            () => showQuadCellTransferMenu(context, widget.index),
+          ),
+          // Build 28: alça para arrastar deste quadrado para outro.
+          // Soltar no destino abre a cópia daqui já com ele marcado.
+          // (Arrastar a tela remota em si não existe: o mouse dentro
+          // do quadrado é do cliente.)
+          Tooltip(
+            message: 'Arraste para outro quadrado para copiar daqui '
+                'para lá',
+            child: Draggable<MrQuadDragPayload>(
+              data: MrQuadDragPayload(widget.index),
+              feedback: Material(
+                color: Colors.transparent,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: MyTheme.hudPanel2,
+                    border: Border.all(color: MyTheme.accent),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    'Copiar de ${_spec.label}',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ),
+              ),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Icon(Icons.drag_indicator,
+                    size: 18, color: Colors.white70),
+              ),
+            ),
+          ),
           _miniBarButton(Icons.swap_horiz, 'Trocar tela', widget.onChange),
           _miniBarButton(
             Icons.close,
@@ -292,7 +342,70 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
       // RemotePage: desmontar fecha a sessão e mata o diálogo de senha).
       return Stack(
         children: [
-          Positioned.fill(child: _buildRemotePage()),
+          Positioned.fill(
+            child: DragTarget<MrQuadDragPayload>(
+              onWillAcceptWithDetails: (details) =>
+                  details.data.sourceIndex != widget.index,
+              onAcceptWithDetails: (details) {
+                // Soltou a alça de outro quadrado aqui: copiar de lá
+                // já com este quadrado como destino marcado.
+                unawaited(showQuadCopyFlow(
+                  context,
+                  details.data.sourceIndex,
+                  presetDestinationIndex: widget.index,
+                ));
+              },
+              builder: (context, candidateData, rejectedData) {
+                return DropTarget(
+                  // Arrastar arquivo/pasta do Explorador do Windows
+                  // para cima do quadrado: vira o "copiado deste
+                  // computador" e abre o colar aqui.
+                  onDragDone: (detail) async {
+                    final paths =
+                        detail.files.map((f) => f.path).toList();
+                    if (paths.isEmpty) return;
+                    final ok = await MrQuadTransferHub.instance
+                        .setClipboardFromLocalPaths(paths);
+                    if (ok && mounted) {
+                      unawaited(showQuadPasteFlow(context, widget.index));
+                    }
+                  },
+                  child: Stack(
+                    children: [
+                      Positioned.fill(child: _buildRemotePage()),
+                      if (candidateData.isNotEmpty)
+                        Positioned.fill(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                  color: MyTheme.accent, width: 3),
+                              color: MyTheme.accent.withOpacity(0.12),
+                            ),
+                            child: const Center(
+                              child: Text(
+                                'Solte para copiar para cá',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          // Build 28: progresso/erro dentro do próprio quadrado.
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: MrQuadTransferOverlay(cellIndex: widget.index),
+          ),
           if (_status.value == DvrCellStatus.noProgress)
             Positioned(
               left: 0,
