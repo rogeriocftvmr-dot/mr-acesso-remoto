@@ -220,14 +220,28 @@ class _QuadPageState extends State<QuadPage> {
   /// de duplicidade da folha "Trocar tela").
   void _switchMonitor(int monitor) {
     final index = _barIndex;
-    final duplicado = _model.slots.asMap().entries.any((e) =>
+    // Build 30: nada de armadilha. Tocar no monitor que já está
+    // neste quadrado não remonta a célula (antes remontava e a
+    // tela cheia nascia preta reconectando); tocar num monitor que
+    // já está em outro quadrado abre AQUELE quadrado em tela cheia,
+    // em vez de travar com aviso.
+    final atual = _model.slots[index];
+    if (atual != null &&
+        atual.peerId == widget.peerId &&
+        atual.displayIndex == monitor) {
+      _model.focusedIndex.value = index;
+      return;
+    }
+    final outro = _model.slots.asMap().entries.where((e) =>
         e.key != index &&
         e.value != null &&
         e.value!.peerId == widget.peerId &&
         e.value!.displayIndex == monitor);
-    if (duplicado) {
+    if (outro.isNotEmpty) {
+      _model.selectedIndex.value = outro.first.key;
+      _model.focusedIndex.value = outro.first.key;
       showToast(
-          'Essa tela já está em outro quadrado. Escolha outro monitor ou outro cliente.');
+          'Monitor ${monitor + 1} já estava no quadrado ${outro.first.key + 1} — abri ele em tela cheia.');
       return;
     }
     _model.setSlot(
@@ -365,6 +379,25 @@ class _QuadPageState extends State<QuadPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              leading: Icon(
+                  actions.isMouseMode() ? Icons.touch_app : Icons.mouse,
+                  color: MyTheme.hudCyan),
+              title: Text(
+                  actions.isMouseMode()
+                      ? 'Usar toque direto'
+                      : 'Usar mouse (arrastar movimenta o cursor)',
+                  style: const TextStyle(color: Colors.white)),
+              subtitle: Text(
+                  actions.isMouseMode()
+                      ? 'Agora: arrastar movimenta o cursor, toque clica nele'
+                      : 'Agora: o dedo clica e arrasta onde toca',
+                  style: const TextStyle(color: Colors.white54)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.toggleMouseMode();
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.mouse, color: Colors.white70),
               title: const Text('Clique esquerdo',
@@ -572,14 +605,27 @@ class _QuadPageState extends State<QuadPage> {
           builder: (sheetContext, setSheetState) {
             void choose(QuadSlotSpec spec) {
               final chosen = spec.copyWith(displayIndex: monitor);
-              final duplicado = _model.slots.asMap().entries.any((e) =>
+              // Build 30: tela que já está em outro quadrado não
+              // trava mais — fecha a folha e abre aquele quadrado.
+              final outro = _model.slots.asMap().entries.where((e) =>
                   e.key != index &&
                   e.value != null &&
                   e.value!.peerId == chosen.peerId &&
                   e.value!.displayIndex == chosen.displayIndex);
-              if (duplicado) {
+              if (outro.isNotEmpty) {
+                Navigator.of(sheetContext).pop();
+                _model.selectedIndex.value = outro.first.key;
+                _model.focusedIndex.value = outro.first.key;
                 showToast(
-                    'Essa tela já está em outro quadrado. Escolha outro monitor ou outro cliente.');
+                    'Essa tela já estava no quadrado ${outro.first.key + 1} — abri ele em tela cheia.');
+                return;
+              }
+              final atual = _model.slots[index];
+              if (atual != null &&
+                  atual.peerId == chosen.peerId &&
+                  atual.displayIndex == chosen.displayIndex) {
+                Navigator.of(sheetContext).pop();
+                _model.focusedIndex.value = index;
                 return;
               }
               _model.setSlot(index, chosen);
