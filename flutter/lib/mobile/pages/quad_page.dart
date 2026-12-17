@@ -1,11 +1,13 @@
 // Caminho no repositório: flutter/lib/mobile/pages/quad_page.dart
 // Quad dentro da sessão — MR Acesso Remoto (build 22; abertura em
-// paralelo e transferência entre quadrados na build 28).
+// paralelo e transferência entre quadrados na build 28; deitado
+// forçado + barra de funções igual à da sessão única na build 29).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
@@ -70,6 +72,15 @@ class _QuadPageState extends State<QuadPage> {
   /// identidade e remonta só aquele quadrado.
   final Map<String, GlobalKey> _cellKeys = {};
 
+  /// Build 29: ações de cada quadrado para a barra de funções
+  /// (teclado, mouse, esvaziar) agir no selecionado/tela cheia.
+  final Map<int, QuadCellActions> _cellActions = {};
+
+  /// Barra de funções visível por padrão, igual à sessão única;
+  /// recolher é escolha do técnico (botão de seta), nunca some
+  /// sozinha.
+  bool _showBar = true;
+
   GlobalKey _keyFor(int index, QuadSlotSpec spec) {
     final id =
         'quad-$index-${spec.peerId}-${spec.displayIndex}-${_model.nonces[index]}';
@@ -79,6 +90,12 @@ class _QuadPageState extends State<QuadPage> {
   @override
   void initState() {
     super.initState();
+    // Build 29: abrir o quad FORÇA o celular deitado (4 telas em pé
+    // não cabem); fechar devolve a orientação livre no dispose.
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
     _model.fillFromCurrentPeer(
       peerId: widget.peerId,
       peerName: widget.peerName,
@@ -99,6 +116,9 @@ class _QuadPageState extends State<QuadPage> {
 
   @override
   void dispose() {
+    // Build 29: volta ao normal — orientação livre, como estava
+    // antes de abrir o quad.
+    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     // Build 28: fechar o quad cancela transferências, fecha as
     // sessões auxiliares e apaga a cópia temporária deste aparelho.
     // As sessões de tela voltam ao pool (reabrir continua instantâneo).
@@ -128,36 +148,22 @@ class _QuadPageState extends State<QuadPage> {
     return WillPopScope(
       onWillPop: _confirmClose,
       child: Scaffold(
-        backgroundColor: MyTheme.hudBg, // build 27
-        appBar: AppBar(
-          toolbarHeight: MediaQuery.of(context).orientation == Orientation.landscape ? 40 : 56, // build 27: deitado compacto
-          backgroundColor: MyTheme.hudPanel,
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white),
-            tooltip: 'Voltar à sessão',
-            onPressed: () async {
-              if (await _confirmClose() && mounted) {
-                Navigator.of(context).pop();
-              }
-            },
-          ),
-          title: const Text(
-            'Quad — 4 telas',
-            style: TextStyle(color: Colors.white, fontSize: 17),
-          ),
-          actions: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              // Build 27: águia oficial transparente, sem quadrado preto.
-              child: Image.asset(
-                'assets/icon.png',
-                width: 34,
-                height: 34,
-                fit: BoxFit.contain,
+        backgroundColor: MyTheme.hudBg,
+        // Build 29: sem AppBar roubando altura em deitado. O título,
+        // o voltar e a águia moram na barra de funções de baixo —
+        // a MESMA barra da sessão única (fechar, monitores 1/2/3,
+        // quad, teclado, mouse, mais opções, recolher), presente
+        // dentro do quad e agindo no quadrado selecionado.
+        floatingActionButton: _showBar
+            ? null
+            : FloatingActionButton(
+                mini: true,
+                backgroundColor: MyTheme.hudCyan,
+                tooltip: 'Mostrar barra de funções',
+                onPressed: () => setState(() => _showBar = true),
+                child: Icon(Icons.expand_less, color: MyTheme.hudBg),
               ),
-            ),
-          ],
-        ),
+        bottomNavigationBar: _showBar ? _buildFunctionBar() : null,
         body: SafeArea(
           child: Column(
             children: [
@@ -202,6 +208,263 @@ class _QuadPageState extends State<QuadPage> {
     );
   }
 
+  /// Quadrado que a barra de funções comanda: o de tela cheia, ou o
+  /// selecionado no quad.
+  int get _barIndex =>
+      _model.focusedIndex.value ?? _model.selectedIndex.value ?? 0;
+
+  QuadCellActions? get _barActions => _cellActions[_barIndex];
+
+  /// Trocar tela 1/2/3 da barra: coloca o monitor escolhido do
+  /// cliente da sessão principal no quadrado comandado (mesma regra
+  /// de duplicidade da folha "Trocar tela").
+  void _switchMonitor(int monitor) {
+    final index = _barIndex;
+    final duplicado = _model.slots.asMap().entries.any((e) =>
+        e.key != index &&
+        e.value != null &&
+        e.value!.peerId == widget.peerId &&
+        e.value!.displayIndex == monitor);
+    if (duplicado) {
+      showToast(
+          'Essa tela já está em outro quadrado. Escolha outro monitor ou outro cliente.');
+      return;
+    }
+    _model.setSlot(
+      index,
+      QuadSlotSpec(
+        peerId: widget.peerId,
+        peerName: widget.peerName,
+        displayIndex: monitor,
+      ),
+    );
+  }
+
+  Widget _barButton(IconData icon, String tooltip, VoidCallback? onPressed,
+      {bool active = false}) {
+    return IconButton(
+      icon: Icon(icon,
+          color: active ? MyTheme.hudCyan : Colors.white, size: 22),
+      tooltip: tooltip,
+      onPressed: onPressed,
+    );
+  }
+
+  /// Build 29: barra de funções do MR Acesso Remoto dentro do quad,
+  /// espelhando a da sessão única — fechar/voltar, monitores
+  /// 1/2/3, quad, teclado, mouse, águia, mais opções e recolher.
+  /// Teclado/mouse/mais agem no quadrado selecionado (ou no de tela
+  /// cheia). Conversa da sessão principal não entra aqui: ela é da
+  /// sessão de baixo e volta ao fechar o quad.
+  Widget _buildFunctionBar() {
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(
+          top: BorderSide(color: MyTheme.hudCyan, width: 1.5),
+        ),
+      ),
+      child: BottomAppBar(
+        elevation: 10,
+        color: MyTheme.hudPanel,
+        child: Obx(() {
+          final focused = _model.focusedIndex.value;
+          final monitors = widget.displayCount < 1 ? 1 : widget.displayCount;
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _barButton(Icons.clear, 'Voltar à sessão', () async {
+                    if (await _confirmClose() && mounted) {
+                      Navigator.of(context).pop();
+                    }
+                  }),
+                  // Monitores 1/2/3... do cliente atual.
+                  for (var i = 0; i < monitors && i < 4; i++)
+                    InkWell(
+                      onTap: () => _switchMonitor(i),
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: MyTheme.hudBorderCyan),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Center(
+                          child: Text(
+                            '${i + 1}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  _barButton(
+                    Icons.grid_view,
+                    focused != null ? 'Voltar ao quad' : 'Quad — 4 telas',
+                    () {
+                      if (focused != null) {
+                        _model.focusedIndex.value = null;
+                      }
+                    },
+                    active: focused == null,
+                  ),
+                  _barButton(Icons.keyboard, 'Teclado', () {
+                    final actions = _barActions;
+                    if (actions == null) {
+                      showToast('Selecione um quadrado conectado primeiro.');
+                      return;
+                    }
+                    actions.toggleKeyboard();
+                  }),
+                  _barButton(Icons.mouse, 'Mouse', _showMouseSheet),
+                  // Águia oficial transparente, sem corte e sem
+                  // quadrado preto (dourado só na marca).
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Image.asset(
+                      'assets/icon.png',
+                      width: 28,
+                      height: 28,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                  _barButton(Icons.more_vert, 'Mais opções', _showMoreSheet),
+                ],
+                  ),
+                ),
+              ),
+              _barButton(Icons.expand_more, 'Recolher barra',
+                  () => setState(() => _showBar = false)),
+            ],
+          );
+        }),
+      ),
+    );
+  }
+
+  /// Mouse do quadrado comandado: clique e rolagem na posição atual
+  /// do cursor do cliente, sem precisar abrir tela cheia.
+  void _showMouseSheet() {
+    final actions = _barActions;
+    if (actions == null) {
+      showToast('Selecione um quadrado conectado primeiro.');
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MyTheme.hudPanel,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.mouse, color: Colors.white70),
+              title: const Text('Clique esquerdo',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.clickLeft();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.mouse, color: Colors.white70),
+              title: const Text('Clique direito',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.clickRight();
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.keyboard_arrow_up, color: Colors.white70),
+              title: const Text('Rolar para cima',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.scrollUp();
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.keyboard_arrow_down, color: Colors.white70),
+              title: const Text('Rolar para baixo',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.scrollDown();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Mais opções do quadrado comandado (as mesmas da mini-barra).
+  void _showMoreSheet() {
+    final index = _barIndex;
+    final focused = _model.focusedIndex.value == index;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MyTheme.hudPanel,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                  focused ? Icons.grid_view : Icons.fullscreen,
+                  color: Colors.white70),
+              title: Text(focused ? 'Voltar ao quad' : 'Tela cheia',
+                  style: const TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _model.focusedIndex.value = focused ? null : index;
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.swap_horiz, color: Colors.white70),
+              title: const Text('Trocar tela',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _showSlotSheet(index);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.drive_folder_upload,
+                  color: Colors.white70),
+              title: const Text('Transferir pasta/arquivo',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                showQuadCellTransferMenu(context, index);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.close, color: Colors.white70),
+              title: const Text('Esvaziar quadrado',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _barActions?.closeCell();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildRow(int a, int b) {
     return Row(
       children: [
@@ -217,7 +480,7 @@ class _QuadPageState extends State<QuadPage> {
     // camada de cima, com a mesma chave global). Nunca a mesma chave
     // em dois lugares ao mesmo tempo.
     if (!fullscreen && _model.focusedIndex.value == index) {
-      return Container(color: Colors.black);
+      return Container(color: MyTheme.hudBg);
     }
     final spec = _model.slots[index];
     if (spec == null) {
@@ -236,6 +499,13 @@ class _QuadPageState extends State<QuadPage> {
       // aquecido no pool aparece com imagem na hora.
       startDelay: Duration.zero,
       onChangeSlot: () => _showSlotSheet(index),
+      onActionsReady: (i, actions) {
+        if (actions == null) {
+          _cellActions.remove(i);
+        } else {
+          _cellActions[i] = actions;
+        }
+      },
     );
   }
 
@@ -268,12 +538,12 @@ class _QuadPageState extends State<QuadPage> {
             const SizedBox(height: 10),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: MyTheme.accent,
+                backgroundColor: MyTheme.hudCyan,
               ),
-              icon: const Icon(Icons.add, color: Colors.black),
+              icon: Icon(Icons.add, color: MyTheme.hudBg),
               label: const Text(
                 'Adicionar tela',
-                style: TextStyle(color: Colors.black),
+                style: TextStyle(color: MyTheme.hudBg),
               ),
               onPressed: () => _showSlotSheet(index),
             ),
@@ -424,7 +694,7 @@ class _QuadPageState extends State<QuadPage> {
                         width: double.infinity,
                         child: ElevatedButton(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: MyTheme.accent,
+                            backgroundColor: MyTheme.hudCyan,
                           ),
                           onPressed: () {
                             final id = idController.text
@@ -444,7 +714,7 @@ class _QuadPageState extends State<QuadPage> {
                           },
                           child: const Text(
                             'Conectar neste quadrado',
-                            style: TextStyle(color: Colors.black),
+                            style: TextStyle(color: MyTheme.hudBg),
                           ),
                         ),
                       ),
