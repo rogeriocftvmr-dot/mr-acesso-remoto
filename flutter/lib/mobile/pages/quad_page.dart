@@ -215,7 +215,7 @@ class _QuadPageState extends State<QuadPage> {
       model: _model,
       startDelay: fullscreen
           ? Duration.zero
-          : Duration(milliseconds: 250 * index) // build 27: abertura rápida,
+          : Duration(milliseconds: 250 * index), // build 27: abertura rápida
       onChangeSlot: () => _showSlotSheet(index),
     );
   }
