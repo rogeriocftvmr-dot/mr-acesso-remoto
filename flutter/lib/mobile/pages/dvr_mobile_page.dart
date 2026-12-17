@@ -9,6 +9,7 @@ import 'package:get/get.dart';
 
 import '../../common.dart';
 import '../../models/dvr_model.dart';
+import '../../models/mr_session_pool.dart';
 import '../../update/mr_update.dart';
 import '../mr_keepalive.dart';
 import '../widgets/dvr_clients_sheet.dart';
@@ -59,10 +60,11 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
     super.dispose();
   }
 
-  /// "Logar todos" escalonado: monta um quadro por vez, com 1 segundo
-  /// de intervalo, para não empilhar diálogos de senha nem 4 conexões
-  /// no mesmo instante. Quem já está ao vivo não reinicia. No celular
-  /// são no máximo 4 ao vivo; o resto espera um quadro liberar.
+  /// "Logar todos" em paralelo (build 28): monta todos os quadros ao
+  /// mesmo tempo. Senha e erro ficam dentro de cada quadro (build 24),
+  /// não empilham mais diálogo; sessão já aquecida no pool adota com
+  /// imagem pronta. Quem já está ao vivo não reinicia. No celular são
+  /// no máximo 4 ao vivo; o resto espera um quadro liberar.
   Future<void> _logarTodos() async {
     if (_loggingIn) {
       // Pedido durante um login em andamento (ex.: cadastrou cliente
@@ -101,7 +103,7 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
         }
         _model.connectClient(client);
         if (!jaMontado) live++;
-        await Future.delayed(const Duration(seconds: 1));
+        // Sem espera entre quadros: paralelo de verdade.
       }
       if (ficouDeFora && mounted) {
         showToast(
@@ -220,7 +222,13 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
           IconButton(
             icon: const Icon(Icons.stop_circle_outlined, color: Colors.white70),
             tooltip: 'Desconectar todos',
-            onPressed: _model.disconnectAll,
+            onPressed: () {
+              // Desconectar todos é fechar de verdade, não devolver
+              // ao pool. (Fechar a página, sim, devolve: reabrir a
+              // grade adota as sessões aquecidas.)
+              MrSessionPool.closeAll();
+              _model.disconnectAll();
+            },
           ),
           IconButton(
             icon: const Icon(Icons.close, color: Colors.white70),
