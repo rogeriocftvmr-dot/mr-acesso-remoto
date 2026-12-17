@@ -29,7 +29,7 @@ d. second timeout / TestDelay reply => real fps is the minimum over all users;
    own limit, never by that minimum or by another user's limit
 
 ratio adjust:
-a. user set image quality => update to the maximum ratio of the latest quality
+a. user set image quality => update to the maximum ratio among live users (MR build 28)
 b. 3 seconds timeout => update ratio according to network delay
     When network delay < DELAY_THRESHOLD_150MS, increase ratio, max 150kbps;
     When a user calls for a reduction (two bad replies in a row, or a probe still
@@ -673,16 +673,28 @@ impl VideoQoS {
             .clamp(MIN_FPS, MAX_FPS)
     }
 
-    // Get latest quality settings from all users
+    // MR Acesso Remoto (build 28): o encoder é compartilhado por
+    // monitor e a qualidade vale para todos os assinantes. Antes
+    // valia a qualidade do ÚLTIMO a pedir: a sessão irmã do
+    // quad/pool, que nasce em qualidade baixa para o primeiro quadro
+    // ser rápido, derrubava a qualidade da sessão principal junto.
+    // Agora vale a MAIOR qualidade pedida entre os usuários vivos:
+    // irmã em baixa nunca arrasta a principal; grade toda em baixa
+    // continua em baixa; quadrado em tela cheia sobe para todos
+    // daquele monitor, que é o comportamento de um encoder só.
+    // (Nome mantido para não mexer nos chamadores.)
     pub fn latest_quality(&self) -> Quality {
         self.users
-            .iter()
-            .map(|(_, u)| u.quality)
-            .filter(|q| *q != None)
-            .max_by(|a, b| a.unwrap_or_default().0.cmp(&b.unwrap_or_default().0))
-            .flatten()
-            .unwrap_or((0, Quality::Balanced))
-            .1
+            .values()
+            .filter_map(|u| u.quality)
+            .max_by(|a, b| {
+                a.1.ratio()
+                    .partial_cmp(&b.1.ratio())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.0.cmp(&b.0))
+            })
+            .map(|(_, q)| q)
+            .unwrap_or(Quality::Balanced)
     }
 
     // Lowest ratio the latest quality allows: keeps about 1Mbps at high resolutions.
