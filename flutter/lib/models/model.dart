@@ -2065,7 +2065,13 @@ class ImageModel with ChangeNotifier {
     final size = parent.target!.canvasModel.getSize();
     final xscale = size.width / _image!.width;
     final yscale = size.height / _image!.height;
-    return min(xscale, yscale) / 1.5;
+    // Build 29 (visual): o piso do zoom é o enquadramento justo
+    // (contain, maior tamanho sem deformar). Antes era contain/1,5,
+    // ou seja, a pinça encolhia a tela remota para uma faixinha no
+    // meio do preto — exatamente o defeito visto no teste de 17/12.
+    // Daqui só se amplia (e arrasta), nunca se encolhe abaixo da
+    // moldura.
+    return min(xscale, yscale);
   }
 
   updateUserTextureRender() {
@@ -2366,7 +2372,40 @@ class CanvasModel with ChangeNotifier {
   static double get bottomToEdge =>
       isDesktop ? windowBorderWidth + kDragToResizeAreaPadding.bottom : 0;
 
+  // Build 29 (visual): tamanho REAL da área da imagem no celular,
+  // medido pelo LayoutBuilder da página da sessão (entre a área
+  // segura e a barra de funções). Sem isso, getSize() usava a
+  // janela inteira: a conta de centralizar incluía a altura da
+  // barra de baixo, a tela remota nascia deslocada e sobrava preto
+  // enorme em cima/embaixo. Quem informa é só a página; conexão,
+  // token e pool não são tocados.
+  Size? _mobileViewportSize;
+
+  /// Registra a área visível real e reenquadra se ela mudou
+  /// (girar o aparelho, recolher/mostrar a barra de funções,
+  /// teclado abrir/fechar). Mudança menor que 1 px é ignorada para
+  /// não desfazer o zoom/arrasto do técnico a cada rebuild.
+  void setMobileViewportSize(Size size) {
+    if (!isMobile || size.isEmpty) return;
+    final old = _mobileViewportSize;
+    if (old != null &&
+        (old.width - size.width).abs() < 1 &&
+        (old.height - size.height).abs() < 1) {
+      return;
+    }
+    _mobileViewportSize = size;
+    // Só reenquadra se já há imagem; antes disso quem enquadra é a
+    // primeira imagem (updateViewStyle no onEvent2UIRgba).
+    if (parent.target?.imageModel.image != null) {
+      updateViewStyle();
+    }
+  }
+
   Size getSize() {
+    final viewport = _mobileViewportSize;
+    if (isMobile && viewport != null && !viewport.isEmpty) {
+      return viewport;
+    }
     final mediaData = MediaQueryData.fromView(ui.window);
     final size = mediaData.size;
     // If minimized, w or h may be negative here.
@@ -2445,6 +2484,29 @@ class CanvasModel with ChangeNotifier {
     _lastViewStyle = viewStyle;
     _scale = viewStyle.scale;
 
+    // Build 29 (visual) — causa da faixinha no celular: no estilo
+    // "original" a escala caía para 1/densidade do aparelho
+    // (kIgnoreDpi, logo abaixo). Num aparelho de densidade 2,75,
+    // uma tela remota de 1920x1080 virava 698x393 px lógicos:
+    // mais larga que o celular em pé (corta as laterais) e só
+    // ~43% da altura — faixinha no meio, preto enorme em volta, e
+    // o toque fora do ponto. No celular, "original" e "adaptável"
+    // enquadram igual: contain justo, maior tamanho possível sem
+    // deformar, centralizado na área real (ver setMobileViewportSize).
+    // Quem quer outro tamanho usa a pinça (zoom + arrasto, com piso
+    // no enquadramento) ou o estilo personalizado, que continua
+    // respeitado abaixo. No PC nada muda.
+    if (isMobile &&
+        style != kRemoteViewStyleCustom &&
+        displayWidth != 0 &&
+        displayHeight != 0 &&
+        size.width != 0 &&
+        size.height != 0) {
+      final s1 = size.width / displayWidth;
+      final s2 = size.height / displayHeight;
+      _scale = s1 < s2 ? s1 : s2;
+    }
+
     // Apply custom scale percent when in Custom mode
     if (style == kRemoteViewStyleCustom) {
       try {
@@ -2458,7 +2520,9 @@ class CanvasModel with ChangeNotifier {
 
     _devicePixelRatio = ui.window.devicePixelRatio;
     if (kIgnoreDpi) {
-      if (style == kRemoteViewStyleOriginal) {
+      if (style == kRemoteViewStyleOriginal && !isMobile) {
+        // Build 29: no celular NÃO volta para 1/densidade — é essa
+        // linha que produzia a faixinha (ver enquadramento acima).
         _scale = 1.0 / _devicePixelRatio;
       } else if (_scale != 0 && style == kRemoteViewStyleCustom) {
         _scale /= _devicePixelRatio;
@@ -2738,10 +2802,33 @@ class CanvasModel with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Build 29 (visual): a tela remota é movimentável, mas nunca
+  /// some no preto. Se ela é menor que a área visível num eixo,
+  /// fica centrada nesse eixo; se é maior (zoom), o arrasto para
+  /// na borda — sem faixa preta entre a imagem e a moldura.
+  void _clampMobileOffset() {
+    if (!isMobile) return;
+    final size = getSize();
+    if (size.isEmpty) return;
+    final imgW = getDisplayWidth() * _scale;
+    final imgH = getDisplayHeight() * _scale;
+    if (imgW <= size.width) {
+      _x = (size.width - imgW) / 2;
+    } else {
+      _x = _x.clamp(size.width - imgW, 0.0);
+    }
+    if (imgH <= size.height) {
+      _y = (size.height - imgH) / 2;
+    } else {
+      _y = _y.clamp(size.height - imgH, 0.0);
+    }
+  }
+
   panX(double dx) {
     _x += dx;
     if (isMobile) {
       isMobileCanvasChanged = true;
+      _clampMobileOffset();
     }
     notifyListeners();
   }
@@ -2759,6 +2846,7 @@ class CanvasModel with ChangeNotifier {
     _y += dy;
     if (isMobile) {
       isMobileCanvasChanged = true;
+      _clampMobileOffset();
     }
     notifyListeners();
   }
@@ -2781,6 +2869,9 @@ class CanvasModel with ChangeNotifier {
     _y = focalPoint.dy - adjust - (focalPoint.dy - _y - adjust) / s * _scale;
     if (isMobile) {
       isMobileCanvasChanged = true;
+      // Zoom para fora até o piso = volta centrada na moldura;
+      // zoom para dentro = arrasto limitado às bordas.
+      _clampMobileOffset();
     }
     notifyListeners();
   }
@@ -2789,7 +2880,19 @@ class CanvasModel with ChangeNotifier {
   reset() {
     _scale = _lastViewStyle.scale;
     _devicePixelRatio = ui.window.devicePixelRatio;
-    if (kIgnoreDpi && _lastViewStyle.style == kRemoteViewStyleOriginal) {
+    if (isMobile && _lastViewStyle.style != kRemoteViewStyleCustom) {
+      // Build 29: voltar ao enquadramento justo no celular, nunca
+      // à faixinha de 1/densidade (mesma regra do updateViewStyle).
+      final dw = getDisplayWidth();
+      final dh = getDisplayHeight();
+      final size = getSize();
+      if (dw != 0 && dh != 0 && size.width != 0 && size.height != 0) {
+        final s1 = size.width / dw;
+        final s2 = size.height / dh;
+        _scale = s1 < s2 ? s1 : s2;
+      }
+    } else if (kIgnoreDpi &&
+        _lastViewStyle.style == kRemoteViewStyleOriginal) {
       _scale = 1.0 / _devicePixelRatio;
     }
     _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
