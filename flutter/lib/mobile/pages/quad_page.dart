@@ -1,5 +1,6 @@
 // Caminho no repositório: flutter/lib/mobile/pages/quad_page.dart
-// Quad dentro da sessão — MR Acesso Remoto (build 22).
+// Quad dentro da sessão — MR Acesso Remoto (build 22; abertura em
+// paralelo e transferência entre quadrados na build 28).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -12,6 +13,8 @@ import '../../consts.dart';
 import '../../models/dvr_client_registry.dart';
 import '../../models/platform_model.dart';
 import '../../models/quad_model.dart';
+import '../../models/quad_transfer.dart';
+import '../../common/widgets/quad_transfer_sheet.dart';
 import '../mr_keepalive.dart';
 import '../widgets/quad_cell.dart';
 import '../../update/mr_update.dart';
@@ -26,11 +29,14 @@ import '../../update/mr_update.dart';
 /// um cliente novo dali.
 ///
 /// Área de transferência: ao abrir o quad ligamos a opção do núcleo
-/// `allow-sync-clipboard-between-sessions`, para copiar numa tela e
-/// colar na outra (a cópia passa pela área de transferência do
-/// aparelho). Arrastar arquivo de um quadrado para o outro NÃO é
-/// prometido nesta build: o arrasto entre janelas do núcleo é recurso
-/// de desktop; no celular o caminho é copiar e colar.
+/// `allow-sync-clipboard-between-sessions`, para copiar texto numa
+/// tela e colar na outra (a cópia passa pela área de transferência
+/// do aparelho). Arquivo/pasta entre quadrados (build 28) é pelo
+/// botão de transferência da mini-barra: copiar daqui baixa para
+/// este aparelho e colar/enviar para todos sobe daqui para os
+/// destinos — não existe cliente -> cliente direto, e a tela diz
+/// isso. Arrastar com o dedo de um quadrado para o outro não entra:
+/// o toque dentro do quadrado é o mouse do cliente.
 class QuadPage extends StatefulWidget {
   /// Cliente da sessão de onde o quad foi aberto.
   final String peerId;
@@ -93,6 +99,10 @@ class _QuadPageState extends State<QuadPage> {
 
   @override
   void dispose() {
+    // Build 28: fechar o quad cancela transferências, fecha as
+    // sessões auxiliares e apaga a cópia temporária deste aparelho.
+    // As sessões de tela voltam ao pool (reabrir continua instantâneo).
+    unawaited(MrQuadTransferHub.instance.closeAll());
     MrKeepalive.release();
     MrUpdateService.sessionEnded();
     final anterior = _clipboardSyncAnterior;
@@ -149,35 +159,44 @@ class _QuadPageState extends State<QuadPage> {
           ],
         ),
         body: SafeArea(
-          child: Obx(() {
-            final focused = _model.focusedIndex.value;
-            return Stack(
-              children: [
-                // Grade 2x2. Quadrado em tela cheia continua montado
-                // aqui escondido, para voltar ao quad sem reconectar.
-                Offstage(
-                  offstage: focused != null,
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Column(
-                      children: [
-                        Expanded(child: _buildRow(0, 1)),
-                        const SizedBox(height: 6),
-                        Expanded(child: _buildRow(2, 3)),
-                      ],
-                    ),
-                  ),
-                ),
-                if (focused != null)
-                  Positioned.fill(
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: _buildSlot(focused, fullscreen: true),
-                    ),
-                  ),
-              ],
-            );
-          }),
+          child: Column(
+            children: [
+              // Build 28: faixa do copiado (some quando não há cópia).
+              const MrQuadClipboardBar(),
+              Expanded(
+                child: Obx(() {
+                  final focused = _model.focusedIndex.value;
+                  return Stack(
+                    children: [
+                      // Grade 2x2. Quadrado em tela cheia continua
+                      // montado aqui escondido, para voltar ao quad
+                      // sem reconectar.
+                      Offstage(
+                        offstage: focused != null,
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Column(
+                            children: [
+                              Expanded(child: _buildRow(0, 1)),
+                              const SizedBox(height: 6),
+                              Expanded(child: _buildRow(2, 3)),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (focused != null)
+                        Positioned.fill(
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: _buildSlot(focused, fullscreen: true),
+                          ),
+                        ),
+                    ],
+                  );
+                }),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -213,9 +232,9 @@ class _QuadPageState extends State<QuadPage> {
       index: index,
       spec: spec,
       model: _model,
-      startDelay: fullscreen
-          ? Duration.zero
-          : Duration(milliseconds: 250 * index), // build 27: abertura rápida
+      // Build 28: todos ao mesmo tempo, sem escalonar. Quem já está
+      // aquecido no pool aparece com imagem na hora.
+      startDelay: Duration.zero,
       onChangeSlot: () => _showSlotSheet(index),
     );
   }
