@@ -1,5 +1,6 @@
 // Caminho no repositório: flutter/lib/mobile/widgets/quad_cell.dart
-// Quad dentro da sessão — MR Acesso Remoto (build 22).
+// Quad dentro da sessão — MR Acesso Remoto (build 22; pool e
+// transferência entre quadrados na build 28).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -8,31 +9,33 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../common.dart';
 import '../../consts.dart';
 import '../../models/dvr_model.dart';
 import '../../models/input_model.dart';
 import '../../models/model.dart';
+import '../../models/mr_session_pool.dart';
 import '../../models/platform_model.dart';
 import '../../models/quad_model.dart';
+import '../../models/quad_transfer.dart';
+import '../../common/widgets/quad_transfer_sheet.dart';
 
 /// Um quadrado do quad.
 ///
-/// Cada quadrado tem a sua própria sessão ([FFI] com UUID novo), mesmo
-/// mecanismo da grade DVR da build 21. É isso que permite misturar:
-/// dois quadrados podem ser dois monitores do MESMO cliente (duas
-/// sessões ao mesmo ID, cada uma pedindo um monitor) e os outros dois
-/// podem ser de outro cliente.
+/// Cada quadrado tem a sua própria sessão, vinda do pool de sessões
+/// aquecidas (build 28): ao abrir a sessão principal, os monitores já
+/// conectam em segundo plano; abrir o quad só adota. É isso que
+/// permite misturar: dois quadrados podem ser dois monitores do MESMO
+/// cliente e os outros dois podem ser de outro cliente. Fechar o quad
+/// devolve as sessões ao pool; reabrir é instantâneo.
 ///
-/// Como o monitor é escolhido: a sessão nasce no monitor principal e,
-/// assim que a informação do cliente chega (pi.isSet / displaysCount),
-/// pedimos o monitor do quadrado com [openMonitorInTheSameTab] — o
-/// mesmo caminho do seletor Monitor 1/2/3 da sessão única, que chama
-/// `bind.sessionSwitchDisplay` com a lista de monitores da sessão.
-/// `recordSelection: false` para o quadrado não mexer na preferência
-/// de monitor da sessão principal.
+/// Transferência (build 28): o botão da mini-barra copia pasta/arquivo
+/// daqui para este aparelho e cola/envia para os outros quadrados
+/// (vários de uma vez). Não existe cliente -> cliente direto: passa
+/// por este aparelho, e a folha diz isso. O quadrado se registra no
+/// coordenador ao adotar a sessão do pool e se desregistra ao
+/// desmontar; fechar o quad cancela o que estiver andando.
 ///
 /// Toque no quad: um toque seleciona o quadrado e move o mouse do
 /// cliente para onde tocou; dois toques abrem em tela cheia. Na tela
@@ -46,8 +49,8 @@ class QuadCell extends StatefulWidget {
   final QuadSlotSpec spec;
   final QuadModel model;
 
-  /// Atraso para montar a sessão (abertura do quad escalonada, para os
-  /// diálogos de senha não empilharem).
+  /// Build 28: sem uso (abertura em paralelo, sem escalonar). Mantido
+  /// só para não quebrar quem ainda passa o parâmetro.
   final Duration startDelay;
 
   /// Abre a folha "Adicionar tela" / "Trocar tela" deste quadrado.
@@ -67,147 +70,26 @@ class QuadCell extends StatefulWidget {
 }
 
 class _QuadCellState extends State<QuadCell> {
-  FFI? _ffi;
-  Timer? _startTimer;
+  /// Build 28: a sessão vive no pool (pré-aquecida ao abrir a sessão
+  /// principal, mantida ao fechar o quad). O quadrado só adota:
+  /// abrir o quad com imagem pronta é o normal, não a exceção.
+  MrWarmSession? _entry;
   Timer? _clockTimer;
-  Timer? _progressTimer;
-  Timer? _retryTimer; // build 27: reconexão automática
-  int _attempts = 0; // build 27
   Worker? _focusedWorker;
-  Worker? _peerInfoWorker;
-  Worker? _displaysWorker;
-  final Rx<DvrCellStatus> _status = DvrCellStatus.idle.obs;
-  final Rxn<MrCellError> _cellError = Rxn<MrCellError>();
   final TextEditingController _passwordController = TextEditingController();
-  bool _wrongPassword = false;
 
-  /// Build 26: espera de aceite / código de verificação desta sessão,
-  /// mostrado DENTRO do quadrado (antes caía no diálogo global, que
-  /// numa sessão de quadrado não aparece, e o quadrado ficava girando
-  /// até virar "Não conectou" sem explicação). null = conectando normal.
-  final RxnString _waitText = RxnString();
-
-  /// Build 24: erro e pedido de senha desta sessão ficam DENTRO do
-  /// quadrado. Antes iam para o diálogo global: o erro de um quadrado
-  /// travava o quad inteiro e o pedido de senha empilhava atrás,
-  /// deixando os quadrados girando para sempre (15/12).
-  bool _handleCellMsgBox(Map<String, dynamic> evt) {
-    if (!mounted) return false;
-    final type = (evt['type'] ?? '').toString();
-    final title = (evt['title'] ?? '').toString();
-    final text = (evt['text'] ?? '').toString();
-    if (type == 'input-password' || type == 're-input-password') {
-      _wrongPassword = type == 're-input-password';
-      _waitText.value = null;
-      _status.value = DvrCellStatus.needsPassword;
-      _progressTimer?.cancel();
-      return true;
-    }
-    // Build 26: o computador do cliente está esperando alguém aceitar
-    // lá (modo clique). Texto dentro do quadrado e SEM o timer de
-    // noProgress: quem fecha se ninguém aceitar é o host (180 s), e o
-    // erro dele chega aqui pelo ramo de erro abaixo.
-    if (type == 'wait-remote-accept-nook') {
-      _waitText.value = 'Aguardando aceite no computador do cliente…';
-      _status.value = DvrCellStatus.connecting;
-      final ffi = _ffi;
-      if (ffi != null) _armProgressTimer(ffi); // build 27: não espera 180 s
-      return true;
-    }
-    // Build 26: código de verificação não se digita no quadrado; a
-    // sessão principal daquele cliente é quem pede e recebe o código.
-    if (type == 'input-2fa') {
-      _waitText.value =
-          'Este computador pede código de verificação — abra a sessão principal dele.';
-      _status.value = DvrCellStatus.connecting;
-      _progressTimer?.cancel();
-      return true;
-    }
-    if (text == 'Waiting for image...' || type == 'success') {
-      return true; // a imagem chega pelo callback; sem diálogo
-    }
-    if (type.contains('error') ||
-        title == 'Connection Error' ||
-        type == 'restarting' ||
-        type == 'restarting-show') {
-      _progressTimer?.cancel();
-      if (_autoRetry(text)) return true; // build 27
-      _cellError.value = MrCellError(
-        _translateCellError(title),
-        _translateCellError(text),
-      );
-      _waitText.value = null;
-      _status.value = DvrCellStatus.error;
-      return true;
-    }
-    return false;
-  }
-
-
-  /// Build 27: reconexão automática e rápida. Erro de conexão (ex.:
-  /// "Software caused connection abort (os error 103)"), espera de
-  /// aceite que não anda ou 28 s sem imagem NÃO param o quadrado nem
-  /// pedem toque: fecha a sessão morta e tenta de novo sozinho, até
-  /// 6 vezes, com espera curta crescente (1, 2, 3, 5, 8 s). Só depois
-  /// disso mostra o erro com "Tentar de novo". Era isto que fazia o
-  /// quad demorar minutos: cada quadrado que caía ficava parado
-  /// esperando o técnico, e a espera de aceite no host dura até 180 s.
-  bool _autoRetry(String motivo) {
-    if (!mounted || _attempts >= 6) return false;
-    _attempts++;
-    _waitText.value = 'Reconectando sozinho… tentativa $_attempts de 6';
-    _status.value = DvrCellStatus.connecting;
-    _progressTimer?.cancel();
-    _retryTimer?.cancel();
-    final espera = [1, 2, 3, 5, 8, 8][_attempts - 1];
-    _retryTimer = Timer(Duration(seconds: espera), () {
-      if (!mounted) return;
-      _stopSession(keepStatus: true);
-      _startSession();
-    });
-    return true;
-  }
-
-  /// Build 27: vigia de progresso curto (28 s). Sem imagem nesse
-  /// tempo, reconecta sozinho em vez de girar por minutos.
-  void _armProgressTimer(FFI ffi) {
-    _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 28), () {
-      if (!mounted || _ffi != ffi) return;
-      if (_status.value == DvrCellStatus.connecting &&
-          !_autoRetry('sem imagem')) {
-        _status.value = DvrCellStatus.noProgress;
-      }
-    });
-  }
-
-  String _translateCellError(String s) {
-    switch (s) {
-      case 'Connection Error':
-        return 'Erro de conexão';
-      case 'ID does not exist':
-        return 'ID não existe. Confira o ID cadastrado (sem zero na frente).';
-      case 'Failed to connect to rendezvous server':
-        return 'Não conseguiu falar com o servidor. Confira a internet.';
-      case 'Timeout':
-        return 'Demorou demais para conectar.';
-      default:
-        if (s.contains('connection abort') || s.contains('os error 103')) {
-          return 'A conexão caiu no caminho. Tentando de novo sozinho.';
-        }
-        return s;
-    }
-  }
+  FFI? get _ffi => _entry?.ffi;
+  Rx<DvrCellStatus> get _status => _entry!.status;
+  Rxn<MrCellError> get _cellError => _entry!.cellError;
+  RxnString get _waitText => _entry!.waitText;
+  bool get _wrongPassword => _entry?.wrongPassword ?? false;
+  DateTime? get _firstImageAt => _entry?.firstImageAt;
 
   void _submitPassword() {
-    final ffi = _ffi;
     final password = _passwordController.text;
-    if (ffi == null || password.isEmpty) return;
+    if (password.isEmpty) return;
     _passwordController.clear();
-    _waitText.value = null;
-    _status.value = DvrCellStatus.connecting;
-    ffi.login('', '', ffi.sessionId, password, true);
-    _armProgressTimer(ffi); // build 27
+    _entry?.submitPassword(password);
   }
 
   Widget _buildPasswordBody(String label) {
@@ -260,9 +142,6 @@ class _QuadCellState extends State<QuadCell> {
   }
 
   final RxString _sessionTime = ''.obs;
-  DateTime? _firstImageAt;
-  bool _audioMutedByQuad = false;
-  bool _displayRequested = false;
   Size _bodySize = Size.zero;
 
   static const String _initText =
@@ -290,9 +169,31 @@ class _QuadCellState extends State<QuadCell> {
   @override
   void initState() {
     super.initState();
-    _startTimer = Timer(widget.startDelay, () {
-      if (mounted) _startSession();
-    });
+    // Adota a sessão aquecida deste monitor (ou nasce uma agora, em
+    // paralelo com os outros quadrados, sem escalonar).
+    final entry = MrSessionPool.acquire(
+      peerId: _spec.peerId,
+      displayIndex: _spec.displayIndex,
+      connToken: _siblingToken(),
+    );
+    _entry = entry;
+    entry.onFirstImageExtra = () {
+      if (mounted) _applyCellPolicy();
+    };
+    if (entry.status.value == DvrCellStatus.connected) {
+      _applyCellPolicy();
+    }
+    // Build 28 (transferência): registra DEPOIS de adotar a sessão do
+    // pool. Os callbacks leem a entrada na hora do uso — se o pool
+    // reconectar e trocar o FFI por baixo, o token sai da sessão viva;
+    // "conectado" é o status da entrada, não um estado do widget.
+    MrQuadTransferHub.instance.registerCell(MrQuadCellRef(
+      index: widget.index,
+      label: _spec.label,
+      peerId: _spec.peerId,
+      ffi: () => _entry?.ffi,
+      connected: () => _entry?.status.value == DvrCellStatus.connected,
+    ));
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_firstImageAt != null && mounted) {
         _sessionTime.value =
@@ -304,11 +205,11 @@ class _QuadCellState extends State<QuadCell> {
       if (ffi == null || !mounted) return;
       if (index == widget.index) {
         ffi.inputModel.enterOrLeave(true);
-        _unmuteAudio(ffi);
-        _setQuality(ffi, kRemoteImageQualityBalanced);
+        entry.unmuteAudio();
+        entry.setQuality(kRemoteImageQualityBalanced);
       } else {
-        _muteAudio(ffi);
-        _setQuality(ffi, kRemoteImageQualityLow);
+        entry.muteAudio();
+        entry.setQuality(kRemoteImageQualityLow);
         if (_keyboardOpen) _closeKeyboard();
       }
     });
@@ -316,32 +217,29 @@ class _QuadCellState extends State<QuadCell> {
 
   @override
   void dispose() {
-    _startTimer?.cancel();
+    // Desregistra antes de devolver a sessão ao pool: some dos
+    // destinos de transferência e, se nenhum outro quadrado usa este
+    // cliente, a sessão auxiliar de transferência dele fecha aqui.
+    MrQuadTransferHub.instance.unregisterCell(widget.index);
     _clockTimer?.cancel();
-    _progressTimer?.cancel();
-    _retryTimer?.cancel();
     _longPressTimer?.cancel();
     _singleTapTimer?.cancel();
     _focusedWorker?.dispose();
-    _peerInfoWorker?.dispose();
-    _displaysWorker?.dispose();
     _textController.dispose();
     _keyboardFocusNode.dispose();
     _passwordController.dispose();
-    _stopSession();
+    // Devolve ao pool: fechar o quad não mata as sessões; reabrir
+    // adota as mesmas, com imagem pronta. Quem fecha de verdade é o
+    // botão de esvaziar, o "Tentar de novo" e fechar a principal.
+    _entry?.onFirstImageExtra = null;
+    MrSessionPool.release(_entry);
     super.dispose();
   }
 
-  /// Build 26 (sessão irmã): token para este quadrado herdar a
-  /// autorização de uma sessão já viva do MESMO cliente, em vez de
-  /// pedir senha/aceite de novo. Ordem: (1) sessão principal — o quad
-  /// é aberto de dentro dela (`_openQuad` da página da sessão), ela
-  /// continua viva por baixo e é o `gFFI` global; se o cliente deste
-  /// quadrado é o dela, o token vem dela; (2) registro por cliente,
-  /// preenchido quando a primeira célula daquele cliente recebe a
-  /// primeira imagem (cliente diferente do da sessão principal).
-  /// Sem token (nenhuma sessão viva daquele cliente), devolve null e
-  /// o quadrado pede senha/aceite como antes.
+  /// Token da sessão irmã: (1) sessão principal viva (gFFI), se o
+  /// cliente deste quadrado é o dela; (2) registro por cliente.
+  /// O token carrega também a rota que a principal provou (relay ou
+  /// direto), para a irmã ir direto pelo mesmo caminho.
   String? _siblingToken() {
     final peerId = _spec.peerId.replaceAll(' ', '');
     if (!gFFI.closed && gFFI.id.replaceAll(' ', '') == peerId) {
@@ -351,133 +249,19 @@ class _QuadCellState extends State<QuadCell> {
     return MrSiblingTokens.forPeer(_spec.peerId);
   }
 
-  void _startSession() {
-    _status.value = DvrCellStatus.connecting;
-    _waitText.value = null;
-    _firstImageAt = null;
-    _sessionTime.value = '';
-    _audioMutedByQuad = false;
-    _displayRequested = false;
-    final ffi = FFI(Uuid().v4obj());
-    _ffi = ffi;
-    _cellError.value = null;
-    _wrongPassword = false;
-    ffi.ffiModel.mrCellMsgBoxHandler = _handleCellMsgBox;
-    ffi.ffiModel.mrFixedDisplay = true; // build 25: quadrado fixo
-    ffi.ffiModel.updateEventListener(ffi.sessionId, _spec.peerId);
-    ffi.imageModel.addCallbackOnFirstImage((String peerId) {
-      if (!mounted || _ffi != ffi) return;
-      _firstImageAt = DateTime.now();
-      _waitText.value = null;
-      _status.value = DvrCellStatus.connected;
-      _attempts = 0; // build 27
-      _retryTimer?.cancel();
-      _progressTimer?.cancel();
-      // Build 26: esta sessão já está autorizada — guarda o token
-      // dela para o próximo quadrado do mesmo cliente herdar.
-      MrSiblingTokens.remember(
-        _spec.peerId,
-        bind.sessionGetConnToken(sessionId: ffi.sessionId),
-      );
-      _applyCellPolicy(ffi);
-      _requestDisplay(ffi);
-    });
-    // O monitor do quadrado só pode ser pedido quando a lista de
-    // monitores do cliente já chegou.
-    _peerInfoWorker = ever<bool>(ffi.ffiModel.pi.isSet, (_) {
-      if (mounted && _ffi == ffi) _requestDisplay(ffi);
-    });
-    _displaysWorker = ever<int>(ffi.ffiModel.pi.displaysCount, (_) {
-      if (mounted && _ffi == ffi) _requestDisplay(ffi);
-    });
-    // Build 26: com token, o quadrado nasce irmão da sessão já
-    // autorizada (mesmo session_id); sem token, sessão nova normal.
-    ffi.start(_spec.peerId, connToken: _siblingToken());
-    _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 60), () {
-      if (!mounted || _ffi != ffi) return;
-      if (_status.value == DvrCellStatus.connecting) {
-        _status.value = DvrCellStatus.noProgress;
-      }
-    });
+  void _applyCellPolicy() {
+    final entry = _entry;
+    if (entry == null) return;
+    entry.setQuality(
+        _focused ? kRemoteImageQualityBalanced : kRemoteImageQualityLow);
+    if (!_focused) entry.muteAudio();
   }
 
-  /// Pede o monitor deste quadrado à sessão dele. Se o cliente tiver
-  /// menos monitores do que o quadrado pede (ex.: pediu Monitor 3 e o
-  /// cliente só tem 2), fica no último monitor que existe e a
-  /// mini-barra continua mostrando o que foi pedido — o aparelho real
-  /// confirma o comportamento.
-  void _requestDisplay(FFI ffi) {
-    if (_displayRequested) return;
-    final pi = ffi.ffiModel.pi;
-    if (!pi.isSet.value || pi.displays.isEmpty) return;
-    final wanted = _spec.displayIndex;
-    if (wanted == pi.currentDisplay) {
-      _displayRequested = true;
-      return;
-    }
-    final target = wanted < pi.displays.length
-        ? wanted
-        : pi.displays.length - 1;
-    // Build 25: só marca como pedido depois da primeira imagem. Pedir
-    // o monitor antes do login terminar pode ser descartado pelo
-    // cliente e o quadrado ficava sem a tela dele para sempre.
-    if (_firstImageAt != null) _displayRequested = true;
-    openMonitorInTheSameTab(target, ffi, pi, recordSelection: false);
-  }
-
-  void _stopSession({bool keepStatus = false}) { // build 27
-    final ffi = _ffi;
-    _ffi = null;
-    _progressTimer?.cancel();
-    _progressTimer = null;
-    _peerInfoWorker?.dispose();
-    _peerInfoWorker = null;
-    _displaysWorker?.dispose();
-    _displaysWorker = null;
-    if (ffi != null) {
-      unawaited(bind.sessionClose(sessionId: ffi.sessionId));
-      unawaited(ffi.close());
-    }
-  }
-
-  void _applyCellPolicy(FFI ffi) {
-    _setQuality(
-        ffi, _focused ? kRemoteImageQualityBalanced : kRemoteImageQualityLow);
-    if (!_focused) _muteAudio(ffi);
-  }
-
-  void _setQuality(FFI ffi, String quality) {
-    bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: quality);
-  }
-
-  void _muteAudio(FFI ffi) {
-    final muted = bind.sessionGetToggleOptionSync(
-      sessionId: ffi.sessionId,
-      arg: 'disable-audio',
-    );
-    if (!muted) {
-      bind.sessionToggleOption(
-        sessionId: ffi.sessionId,
-        value: 'disable-audio',
-      );
-      _audioMutedByQuad = true;
-    }
-  }
-
-  void _unmuteAudio(FFI ffi) {
-    if (!_audioMutedByQuad) return;
-    final muted = bind.sessionGetToggleOptionSync(
-      sessionId: ffi.sessionId,
-      arg: 'disable-audio',
-    );
-    if (muted) {
-      bind.sessionToggleOption(
-        sessionId: ffi.sessionId,
-        value: 'disable-audio',
-      );
-    }
-    _audioMutedByQuad = false;
+  /// "Tentar de novo": fecha a sessão morta de verdade e remonta o
+  /// quadrado, que adquire uma sessão nova do pool.
+  void _retry() {
+    MrSessionPool.close(_entry);
+    _model.retrySlot(widget.index);
   }
 
   String _formatDuration(Duration d) {
@@ -792,9 +576,18 @@ class _QuadCellState extends State<QuadCell> {
             ),
           ],
           _miniBarButton(
+            Icons.drive_folder_upload,
+            'Transferir pasta/arquivo',
+            () => showQuadCellTransferMenu(context, widget.index),
+          ),
+          _miniBarButton(
             Icons.close,
             'Esvaziar quadrado',
-            () => _model.setSlot(widget.index, null),
+            () {
+              // Esvaziar é fechar de verdade: não volta ao pool.
+              MrSessionPool.close(_entry);
+              _model.setSlot(widget.index, null);
+            },
           ),
         ],
       ),
@@ -814,14 +607,14 @@ class _QuadCellState extends State<QuadCell> {
             return _buildStateBody(
               err == null ? 'Erro de conexão' : '${err.title}\n${err.text}',
               actionLabel: 'Tentar de novo',
-              onAction: () => _model.retrySlot(widget.index),
+              onAction: _retry,
             );
           }
           if (_status.value == DvrCellStatus.noProgress) {
             return _buildStateBody(
               'Não conectou',
               actionLabel: 'Tentar de novo',
-              onAction: () => _model.retrySlot(widget.index),
+              onAction: _retry,
             );
           }
           return Stack(
@@ -831,6 +624,14 @@ class _QuadCellState extends State<QuadCell> {
               if (_status.value == DvrCellStatus.connecting ||
                   _status.value == DvrCellStatus.idle)
                 _buildConnectingOverlay(),
+              // Build 28: progresso/erro da transferência dentro do
+              // próprio quadrado, sem diálogo por cima do quad.
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: MrQuadTransferOverlay(cellIndex: widget.index),
+              ),
               if (focused && _keyboardOpen) _buildHiddenKeyboardField(),
             ],
           );
