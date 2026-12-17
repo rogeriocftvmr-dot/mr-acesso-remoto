@@ -8,7 +8,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../common.dart';
 import '../../consts.dart';
@@ -16,6 +15,7 @@ import '../../models/dvr_client_registry.dart';
 import '../../models/dvr_model.dart';
 import '../../models/input_model.dart';
 import '../../models/model.dart';
+import '../../models/mr_session_pool.dart';
 import '../../models/platform_model.dart';
 
 /// Um quadro da grade DVR no celular.
@@ -51,144 +51,28 @@ class DvrMobileCell extends StatefulWidget {
 }
 
 class _DvrMobileCellState extends State<DvrMobileCell> {
-  FFI? _ffi;
+  /// Build 28: a sessão vive no pool. Fechar a grade devolve ao pool
+  /// (reabrir é instantâneo); desconectar o quadro fecha de verdade.
+  MrWarmSession? _entry;
   Timer? _clockTimer;
-  Timer? _progressTimer;
-  Timer? _retryTimer; // build 27: reconexão automática
-  int _attempts = 0; // build 27
   Worker? _focusedWorker;
-  final Rx<DvrCellStatus> _status = DvrCellStatus.idle.obs;
-  final Rxn<MrCellError> _cellError = Rxn<MrCellError>();
   final TextEditingController _passwordController = TextEditingController();
-  bool _wrongPassword = false;
+  final Rx<DvrCellStatus> _idleStatus = DvrCellStatus.idle.obs;
+  final Rxn<MrCellError> _idleError = Rxn<MrCellError>();
+  final RxnString _idleWait = RxnString();
 
-  /// Build 26: espera de aceite / código de verificação desta sessão,
-  /// mostrado DENTRO do quadrado (antes caía no diálogo global, que
-  /// numa sessão de quadrado não aparece, e o quadrado ficava girando
-  /// até virar "Não conectou" sem explicação). null = conectando normal.
-  final RxnString _waitText = RxnString();
-
-  /// Build 24: erro e pedido de senha desta sessão ficam DENTRO do
-  /// quadrado. Antes iam para o diálogo global: o erro de um quadrado
-  /// travava o quad inteiro e o pedido de senha empilhava atrás,
-  /// deixando os quadrados girando para sempre (15/12).
-  bool _handleCellMsgBox(Map<String, dynamic> evt) {
-    if (!mounted) return false;
-    final type = (evt['type'] ?? '').toString();
-    final title = (evt['title'] ?? '').toString();
-    final text = (evt['text'] ?? '').toString();
-    if (type == 'input-password' || type == 're-input-password') {
-      _wrongPassword = type == 're-input-password';
-      _waitText.value = null;
-      _status.value = DvrCellStatus.needsPassword;
-      _progressTimer?.cancel();
-      return true;
-    }
-    // Build 26: o computador do cliente está esperando alguém aceitar
-    // lá (modo clique). Texto dentro do quadrado e SEM o timer de
-    // noProgress: quem fecha se ninguém aceitar é o host (180 s), e o
-    // erro dele chega aqui pelo ramo de erro abaixo.
-    if (type == 'wait-remote-accept-nook') {
-      _waitText.value = 'Aguardando aceite no computador do cliente…';
-      _status.value = DvrCellStatus.connecting;
-      final ffi = _ffi;
-      if (ffi != null) _armProgressTimer(ffi); // build 27: não espera 180 s
-      return true;
-    }
-    // Build 26: código de verificação não se digita no quadrado; a
-    // sessão principal daquele cliente é quem pede e recebe o código.
-    if (type == 'input-2fa') {
-      _waitText.value =
-          'Este computador pede código de verificação — abra a sessão principal dele.';
-      _status.value = DvrCellStatus.connecting;
-      _progressTimer?.cancel();
-      return true;
-    }
-    if (text == 'Waiting for image...' || type == 'success') {
-      return true; // a imagem chega pelo callback; sem diálogo
-    }
-    if (type.contains('error') ||
-        title == 'Connection Error' ||
-        type == 'restarting' ||
-        type == 'restarting-show') {
-      _progressTimer?.cancel();
-      if (_autoRetry(text)) return true; // build 27
-      _cellError.value = MrCellError(
-        _translateCellError(title),
-        _translateCellError(text),
-      );
-      _waitText.value = null;
-      _status.value = DvrCellStatus.error;
-      return true;
-    }
-    return false;
-  }
-
-
-  /// Build 27: reconexão automática e rápida. Erro de conexão (ex.:
-  /// "Software caused connection abort (os error 103)"), espera de
-  /// aceite que não anda ou 28 s sem imagem NÃO param o quadrado nem
-  /// pedem toque: fecha a sessão morta e tenta de novo sozinho, até
-  /// 6 vezes, com espera curta crescente (1, 2, 3, 5, 8 s). Só depois
-  /// disso mostra o erro com "Tentar de novo". Era isto que fazia o
-  /// quad demorar minutos: cada quadrado que caía ficava parado
-  /// esperando o técnico, e a espera de aceite no host dura até 180 s.
-  bool _autoRetry(String motivo) {
-    if (!mounted || _attempts >= 6) return false;
-    _attempts++;
-    _waitText.value = 'Reconectando sozinho… tentativa $_attempts de 6';
-    _status.value = DvrCellStatus.connecting;
-    _progressTimer?.cancel();
-    _retryTimer?.cancel();
-    final espera = [1, 2, 3, 5, 8, 8][_attempts - 1];
-    _retryTimer = Timer(Duration(seconds: espera), () {
-      if (!mounted) return;
-      _stopSession(keepStatus: true);
-      _startSession();
-    });
-    return true;
-  }
-
-  /// Build 27: vigia de progresso curto (28 s). Sem imagem nesse
-  /// tempo, reconecta sozinho em vez de girar por minutos.
-  void _armProgressTimer(FFI ffi) {
-    _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 28), () {
-      if (!mounted || _ffi != ffi) return;
-      if (_status.value == DvrCellStatus.connecting &&
-          !_autoRetry('sem imagem')) {
-        _status.value = DvrCellStatus.noProgress;
-      }
-    });
-  }
-
-  String _translateCellError(String s) {
-    switch (s) {
-      case 'Connection Error':
-        return 'Erro de conexão';
-      case 'ID does not exist':
-        return 'ID não existe. Confira o ID cadastrado (sem zero na frente).';
-      case 'Failed to connect to rendezvous server':
-        return 'Não conseguiu falar com o servidor. Confira a internet.';
-      case 'Timeout':
-        return 'Demorou demais para conectar.';
-      default:
-        if (s.contains('connection abort') || s.contains('os error 103')) {
-          return 'A conexão caiu no caminho. Tentando de novo sozinho.';
-        }
-        return s;
-    }
-  }
+  FFI? get _ffi => _entry?.ffi;
+  Rx<DvrCellStatus> get _status => _entry?.status ?? _idleStatus;
+  Rxn<MrCellError> get _cellError => _entry?.cellError ?? _idleError;
+  RxnString get _waitText => _entry?.waitText ?? _idleWait;
+  bool get _wrongPassword => _entry?.wrongPassword ?? false;
+  DateTime? get _firstImageAt => _entry?.firstImageAt;
 
   void _submitPassword() {
-    final ffi = _ffi;
     final password = _passwordController.text;
-    if (ffi == null || password.isEmpty) return;
+    if (password.isEmpty) return;
     _passwordController.clear();
-    _waitText.value = null;
-    _status.value = DvrCellStatus.connecting;
-    ffi.login('', '', ffi.sessionId, password, true);
-    _armProgressTimer(ffi); // build 27
+    _entry?.submitPassword(password);
   }
 
   Widget _buildPasswordBody(String label) {
@@ -241,8 +125,6 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   }
 
   final RxString _sessionTime = ''.obs;
-  DateTime? _firstImageAt;
-  bool _audioMutedByDvr = false;
   Size _bodySize = Size.zero;
 
   // Teclado da tela cheia (mesmo truque da sessão única: campo escondido
@@ -271,7 +153,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   void initState() {
     super.initState();
     if (widget.slot.mounted) {
-      _startSession();
+      _acquire();
     }
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_firstImageAt != null && mounted) {
@@ -282,15 +164,16 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     // Som e qualidade seguem o quadro em tela cheia: na grade todos
     // calam e ficam em qualidade baixa; em tela cheia, só aquele fala.
     _focusedWorker = ever<String?>(_model.focusedCellId, (id) {
+      final entry = _entry;
       final ffi = _ffi;
-      if (ffi == null || !mounted) return;
+      if (entry == null || ffi == null || !mounted) return;
       if (id == _client.id) {
         ffi.inputModel.enterOrLeave(true);
-        _unmuteAudio(ffi);
-        _setQuality(ffi, kRemoteImageQualityBalanced);
+        entry.unmuteAudio();
+        entry.setQuality(kRemoteImageQualityBalanced);
       } else {
-        _muteAudio(ffi);
-        _setQuality(ffi, kRemoteImageQualityLow);
+        entry.muteAudio();
+        entry.setQuality(kRemoteImageQualityLow);
         if (_keyboardOpen) _closeKeyboard();
       }
     });
@@ -304,126 +187,69 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     final nonceChanged =
         widget.slot.sessionNonce != oldWidget.slot.sessionNonce;
     if (!isMounted && wasMounted) {
-      _stopSession();
-    } else if (isMounted && (!wasMounted || nonceChanged)) {
-      // Montado ou reiniciado ("Tentar de novo"): sessão nova do zero.
-      _stopSession(keepStatus: true);
-      _startSession();
+      _release();
+    } else if (isMounted && !wasMounted) {
+      _acquire();
+    } else if (isMounted && nonceChanged) {
+      // "Tentar de novo": fecha a morta de verdade e adquire outra.
+      MrSessionPool.close(_entry);
+      _entry = null;
+      _acquire();
     }
   }
 
   @override
   void dispose() {
     _clockTimer?.cancel();
-    _progressTimer?.cancel();
-    _retryTimer?.cancel();
     _longPressTimer?.cancel();
     _focusedWorker?.dispose();
     _textController.dispose();
     _passwordController.dispose();
     _keyboardFocusNode.dispose();
-    _stopSession();
+    _release();
     super.dispose();
   }
 
-  void _startSession() {
-    _status.value = DvrCellStatus.connecting;
-    _waitText.value = null;
-    _firstImageAt = null;
+  void _acquire() {
     _sessionTime.value = '';
-    _audioMutedByDvr = false;
-    // Sessão própria do quadro: UUID novo, sem usar o singleton da
-    // sessão única (gFFI continua livre para a conexão normal).
-    final ffi = FFI(Uuid().v4obj());
-    _ffi = ffi;
-    _cellError.value = null;
-    _wrongPassword = false;
-    ffi.ffiModel.mrCellMsgBoxHandler = _handleCellMsgBox;
-    ffi.ffiModel.mrFixedDisplay = true; // build 25: quadro fixo
-    ffi.ffiModel.updateEventListener(ffi.sessionId, _client.id);
-    ffi.imageModel.addCallbackOnFirstImage((String peerId) {
-      if (!mounted || _ffi != ffi) return;
-      _firstImageAt = DateTime.now();
-      _waitText.value = null;
-      _status.value = DvrCellStatus.connected;
-      _attempts = 0; // build 27
-      _retryTimer?.cancel();
-      _progressTimer?.cancel();
-      // Build 26 (sessão irmã): esta sessão já está autorizada —
-      // guarda o token dela para a próxima célula do mesmo cliente
-      // (outro quadro dele, ou este quadro reconectado) herdar a
-      // autorização em vez de pedir senha/aceite de novo.
-      MrSiblingTokens.remember(
-        _client.id,
-        bind.sessionGetConnToken(sessionId: ffi.sessionId),
-      );
+    final entry = MrSessionPool.acquire(
+      peerId: _client.id,
+      displayIndex: 0,
+      connToken: MrSiblingTokens.forPeer(_client.id),
+    );
+    _entry = entry;
+    entry.onFirstImageExtra = () {
       _model.setCellConnected(_client.id, true);
-      _applyCellPolicy(ffi);
-    });
-    // Build 26: a grade não tem sessão principal; o token vem do
-    // registro por cliente (primeira célula dele já autorizada, no
-    // quad ou nesta grade). Sem token, sessão nova normal: a
-    // primeira célula continua pedindo senha/aceite.
-    ffi.start(_client.id, connToken: MrSiblingTokens.forPeer(_client.id));
-    _armProgressTimer(ffi); // build 27
+      if (mounted) _applyCellPolicy();
+    };
+    if (entry.status.value == DvrCellStatus.connected) {
+      _model.setCellConnected(_client.id, true);
+      _applyCellPolicy();
+    }
   }
 
-  void _stopSession({bool keepStatus = false}) {
-    final ffi = _ffi;
-    _ffi = null;
-    _progressTimer?.cancel();
-    _progressTimer = null;
-    _firstImageAt = null;
+  void _release() {
+    _entry?.onFirstImageExtra = null;
+    MrSessionPool.release(_entry);
+    _entry = null;
     _sessionTime.value = '';
-    if (!keepStatus) _status.value = DvrCellStatus.idle;
     _model.setCellConnected(_client.id, false);
-    if (ffi != null) {
-      // Fecha já, sem esperar: quadro desmontado não segura sessão.
-      unawaited(bind.sessionClose(sessionId: ffi.sessionId));
-      unawaited(ffi.close());
-    }
   }
 
-  void _applyCellPolicy(FFI ffi) {
-    // Na grade: qualidade baixa (4 decodificadores no celular) e áudio
-    // desligado. Em tela cheia o _focusedWorker sobe a qualidade e
-    // libera o som só deste quadro.
-    _setQuality(
-        ffi, _focused ? kRemoteImageQualityBalanced : kRemoteImageQualityLow);
-    if (!_focused) _muteAudio(ffi);
+  /// Desconectar é fechar de verdade: não volta ao pool.
+  void _disconnect() {
+    MrSessionPool.close(_entry);
+    _model.disconnectClient(_client.id);
   }
 
-  void _setQuality(FFI ffi, String quality) {
-    bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: quality);
-  }
-
-  void _muteAudio(FFI ffi) {
-    final muted = bind.sessionGetToggleOptionSync(
-      sessionId: ffi.sessionId,
-      arg: 'disable-audio',
-    );
-    if (!muted) {
-      bind.sessionToggleOption(
-        sessionId: ffi.sessionId,
-        value: 'disable-audio',
-      );
-      _audioMutedByDvr = true;
-    }
-  }
-
-  void _unmuteAudio(FFI ffi) {
-    if (!_audioMutedByDvr) return;
-    final muted = bind.sessionGetToggleOptionSync(
-      sessionId: ffi.sessionId,
-      arg: 'disable-audio',
-    );
-    if (muted) {
-      bind.sessionToggleOption(
-        sessionId: ffi.sessionId,
-        value: 'disable-audio',
-      );
-    }
-    _audioMutedByDvr = false;
+  void _applyCellPolicy() {
+    final entry = _entry;
+    if (entry == null) return;
+    // Na grade: qualidade baixa e áudio desligado. Em tela cheia o
+    // _focusedWorker sobe a qualidade e libera o som só deste quadro.
+    entry.setQuality(
+        _focused ? kRemoteImageQualityBalanced : kRemoteImageQualityLow);
+    if (!_focused) entry.muteAudio();
   }
 
   String _formatDuration(Duration d) {
@@ -612,6 +438,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   Future<void> _openFullSession() async {
     final id = _client.id;
     _model.focusedCellId.value = null;
+    MrSessionPool.close(_entry);
     _model.disconnectClient(id);
     await connect(context, id);
   }
@@ -729,7 +556,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
           _miniBarButton(
             Icons.close,
             'Desconectar',
-            () => _model.disconnectClient(_client.id),
+            _disconnect,
           ),
         ],
       ),
