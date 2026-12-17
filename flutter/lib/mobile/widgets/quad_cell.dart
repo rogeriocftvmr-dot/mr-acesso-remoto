@@ -71,6 +71,8 @@ class _QuadCellState extends State<QuadCell> {
   Timer? _startTimer;
   Timer? _clockTimer;
   Timer? _progressTimer;
+  Timer? _retryTimer; // build 27: reconexão automática
+  int _attempts = 0; // build 27
   Worker? _focusedWorker;
   Worker? _peerInfoWorker;
   Worker? _displaysWorker;
@@ -108,7 +110,8 @@ class _QuadCellState extends State<QuadCell> {
     if (type == 'wait-remote-accept-nook') {
       _waitText.value = 'Aguardando aceite no computador do cliente…';
       _status.value = DvrCellStatus.connecting;
-      _progressTimer?.cancel();
+      final ffi = _ffi;
+      if (ffi != null) _armProgressTimer(ffi); // build 27: não espera 180 s
       return true;
     }
     // Build 26: código de verificação não se digita no quadrado; a
@@ -127,16 +130,55 @@ class _QuadCellState extends State<QuadCell> {
         title == 'Connection Error' ||
         type == 'restarting' ||
         type == 'restarting-show') {
+      _progressTimer?.cancel();
+      if (_autoRetry(text)) return true; // build 27
       _cellError.value = MrCellError(
         _translateCellError(title),
         _translateCellError(text),
       );
       _waitText.value = null;
       _status.value = DvrCellStatus.error;
-      _progressTimer?.cancel();
       return true;
     }
     return false;
+  }
+
+
+  /// Build 27: reconexão automática e rápida. Erro de conexão (ex.:
+  /// "Software caused connection abort (os error 103)"), espera de
+  /// aceite que não anda ou 28 s sem imagem NÃO param o quadrado nem
+  /// pedem toque: fecha a sessão morta e tenta de novo sozinho, até
+  /// 6 vezes, com espera curta crescente (1, 2, 3, 5, 8 s). Só depois
+  /// disso mostra o erro com "Tentar de novo". Era isto que fazia o
+  /// quad demorar minutos: cada quadrado que caía ficava parado
+  /// esperando o técnico, e a espera de aceite no host dura até 180 s.
+  bool _autoRetry(String motivo) {
+    if (!mounted || _attempts >= 6) return false;
+    _attempts++;
+    _waitText.value = 'Reconectando sozinho… tentativa $_attempts de 6';
+    _status.value = DvrCellStatus.connecting;
+    _progressTimer?.cancel();
+    _retryTimer?.cancel();
+    final espera = [1, 2, 3, 5, 8, 8][_attempts - 1];
+    _retryTimer = Timer(Duration(seconds: espera), () {
+      if (!mounted) return;
+      _stopSession(keepStatus: true);
+      _startSession();
+    });
+    return true;
+  }
+
+  /// Build 27: vigia de progresso curto (28 s). Sem imagem nesse
+  /// tempo, reconecta sozinho em vez de girar por minutos.
+  void _armProgressTimer(FFI ffi) {
+    _progressTimer?.cancel();
+    _progressTimer = Timer(const Duration(seconds: 28), () {
+      if (!mounted || _ffi != ffi) return;
+      if (_status.value == DvrCellStatus.connecting &&
+          !_autoRetry('sem imagem')) {
+        _status.value = DvrCellStatus.noProgress;
+      }
+    });
   }
 
   String _translateCellError(String s) {
@@ -150,6 +192,9 @@ class _QuadCellState extends State<QuadCell> {
       case 'Timeout':
         return 'Demorou demais para conectar.';
       default:
+        if (s.contains('connection abort') || s.contains('os error 103')) {
+          return 'A conexão caiu no caminho. Tentando de novo sozinho.';
+        }
         return s;
     }
   }
@@ -162,15 +207,7 @@ class _QuadCellState extends State<QuadCell> {
     _waitText.value = null;
     _status.value = DvrCellStatus.connecting;
     ffi.login('', '', ffi.sessionId, password, true);
-    _progressTimer?.cancel();
-    // Build 26: 60 s (antes 30 s) — conexão legítima via punch+relay
-    // pode passar de 30 s e virava "Não conectou" sem explicação.
-    _progressTimer = Timer(const Duration(seconds: 60), () {
-      if (!mounted || _ffi != ffi) return;
-      if (_status.value == DvrCellStatus.connecting) {
-        _status.value = DvrCellStatus.noProgress;
-      }
-    });
+    _armProgressTimer(ffi); // build 27
   }
 
   Widget _buildPasswordBody(String label) {
@@ -282,6 +319,7 @@ class _QuadCellState extends State<QuadCell> {
     _startTimer?.cancel();
     _clockTimer?.cancel();
     _progressTimer?.cancel();
+    _retryTimer?.cancel();
     _longPressTimer?.cancel();
     _singleTapTimer?.cancel();
     _focusedWorker?.dispose();
@@ -332,6 +370,8 @@ class _QuadCellState extends State<QuadCell> {
       _firstImageAt = DateTime.now();
       _waitText.value = null;
       _status.value = DvrCellStatus.connected;
+      _attempts = 0; // build 27
+      _retryTimer?.cancel();
       _progressTimer?.cancel();
       // Build 26: esta sessão já está autorizada — guarda o token
       // dela para o próximo quadrado do mesmo cliente herdar.
@@ -386,7 +426,7 @@ class _QuadCellState extends State<QuadCell> {
     openMonitorInTheSameTab(target, ffi, pi, recordSelection: false);
   }
 
-  void _stopSession() {
+  void _stopSession({bool keepStatus = false}) { // build 27
     final ffi = _ffi;
     _ffi = null;
     _progressTimer?.cancel();
@@ -458,7 +498,7 @@ class _QuadCellState extends State<QuadCell> {
 
   Rect? _fitRect(Size box, ui.Image image) {
     if (box.isEmpty || image.width == 0 || image.height == 0) return null;
-    final scale = math.min(box.width / image.width, box.height / image.height);
+    final scale = math.max(box.width / image.width, box.height / image.height); // build 27: preenche o quadrado (cover)
     final w = image.width * scale;
     final h = image.height * scale;
     return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
@@ -825,7 +865,6 @@ class _QuadCellState extends State<QuadCell> {
       behavior: HitTestBehavior.opaque,
       onTapDown: _onQuadTapDown,
       onDoubleTap: () => _model.focusedIndex.value = widget.index,
-      onLongPress: widget.onChangeSlot,
       child: image,
     );
   }
@@ -950,7 +989,7 @@ class _QuadImagePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final img = image;
     if (img == null || size.isEmpty) return;
-    final scale = math.min(size.width / img.width, size.height / img.height);
+    final scale = math.max(size.width / img.width, size.height / img.height); // build 27: preenche o quadrado (cover)
     final w = img.width * scale;
     final h = img.height * scale;
     final dst = Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
