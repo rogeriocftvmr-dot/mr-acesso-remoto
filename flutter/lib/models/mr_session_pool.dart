@@ -342,6 +342,11 @@ class MrWarmSession {
     if (_adopters == 0 && !_closed) {
       // De volta ao pool: qualidade baixa e sem áudio enquanto espera
       // (a célula em tela cheia tinha subido os dois).
+      // Build 30: se a barra de funções trocou o monitor, volta
+      // para o monitor desta sessão antes de esperar no pool.
+      if (currentDisplay != displayIndex) {
+        switchDisplay(displayIndex);
+      }
       final ffi = _ffi;
       if (ffi != null && status.value == DvrCellStatus.connected) {
         bind.sessionSetImageQuality(
@@ -352,6 +357,51 @@ class MrWarmSession {
       }
       _armExpiry(MrSessionPool.ttl);
     }
+  }
+
+  /// Quantos monitores o cliente tem (0 = ainda não sabe).
+  int get displayCount => _ffi?.ffiModel.pi.displays.length ?? 0;
+
+  /// Monitor que esta sessão está mostrando agora (pode ser outro
+  /// que o [displayIndex] depois de trocar pela barra de funções).
+  int get currentDisplay => _ffi?.ffiModel.pi.currentDisplay ?? displayIndex;
+
+  /// Build 30: trocar de monitor pela barra de funções do Painel
+  /// DVR (1/2/3), igual à sessão única. Direto no núcleo, sem mexer
+  /// no estado compartilhado de monitor. Ao devolver ao pool a
+  /// sessão volta sozinha para o monitor dela ([_release]), para o
+  /// quad/grade reabrirem cada quadrado no seu monitor.
+  void switchDisplay(int target) {
+    final ffi = _ffi;
+    if (ffi == null || _closed) return;
+    final pi = ffi.ffiModel.pi;
+    if (target < 0 || target >= pi.displays.length) return;
+    if (target == pi.currentDisplay) {
+      requestRefresh();
+      return;
+    }
+    bind.sessionSwitchDisplay(
+      isDesktop: _isDesktop,
+      sessionId: ffi.sessionId,
+      value: Int32List.fromList([target]),
+    );
+    pi.currentDisplay = target;
+    unawaited(ffi.ffiModel.updateCurDisplay(ffi.sessionId));
+    requestRefresh();
+  }
+
+  /// Build 30: pede o quadro completo agora. Abrir em tela cheia
+  /// mudava a qualidade e a tela ficava preta esperando o próximo
+  /// movimento no cliente; com o pedido, a imagem volta na hora.
+  void requestRefresh() {
+    final ffi = _ffi;
+    if (ffi == null || _closed) return;
+    final pi = ffi.ffiModel.pi;
+    final target = pi.currentDisplay >= 0 &&
+            pi.currentDisplay < pi.displays.length
+        ? pi.currentDisplay
+        : displayIndex;
+    unawaited(bind.sessionRefresh(sessionId: ffi.sessionId, display: target));
   }
 
   void setQuality(String quality) {
