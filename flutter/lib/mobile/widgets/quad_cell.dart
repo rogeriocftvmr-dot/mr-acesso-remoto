@@ -1,6 +1,7 @@
 // Caminho no repositório: flutter/lib/mobile/widgets/quad_cell.dart
 // Quad dentro da sessão — MR Acesso Remoto (build 22; pool e
-// transferência entre quadrados na build 28).
+// transferência entre quadrados na build 28; enquadramento justo,
+// mini-barra sobreposta e barra de funções na build 29).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -44,6 +45,28 @@ import '../../common/widgets/quad_transfer_sheet.dart';
 /// tela cheia não disparar antes do segundo toque, o clique simples
 /// espera 250 ms — é o preço do "dois cliques volta" que ele pediu;
 /// o botão de voltar na mini-barra continua imediato.
+/// Build 29: ações que a barra de funções do quad (igual à da
+/// sessão única) dispara no quadrado selecionado/em tela cheia.
+/// A célula se registra ao montar e se desregistra ao desmontar;
+/// nenhuma ação mexe em conexão, token ou pool.
+class QuadCellActions {
+  final VoidCallback toggleKeyboard;
+  final VoidCallback clickLeft;
+  final VoidCallback clickRight;
+  final VoidCallback scrollUp;
+  final VoidCallback scrollDown;
+  final VoidCallback closeCell;
+
+  const QuadCellActions({
+    required this.toggleKeyboard,
+    required this.clickLeft,
+    required this.clickRight,
+    required this.scrollUp,
+    required this.scrollDown,
+    required this.closeCell,
+  });
+}
+
 class QuadCell extends StatefulWidget {
   final int index;
   final QuadSlotSpec spec;
@@ -56,12 +79,17 @@ class QuadCell extends StatefulWidget {
   /// Abre a folha "Adicionar tela" / "Trocar tela" deste quadrado.
   final VoidCallback onChangeSlot;
 
+  /// Build 29: entrega as ações deste quadrado para a barra de
+  /// funções do quad (null ao desmontar).
+  final void Function(int index, QuadCellActions? actions)? onActionsReady;
+
   const QuadCell({
     Key? key,
     required this.index,
     required this.spec,
     required this.model,
     required this.onChangeSlot,
+    this.onActionsReady,
     this.startDelay = Duration.zero,
   }) : super(key: key);
 
@@ -94,7 +122,7 @@ class _QuadCellState extends State<QuadCell> {
 
   Widget _buildPasswordBody(String label) {
     return Container(
-      color: Colors.black,
+      color: MyTheme.hudPanel,
       child: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(14),
@@ -129,10 +157,10 @@ class _QuadCellState extends State<QuadCell> {
               const SizedBox(height: 12),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                    backgroundColor: MyTheme.accent),
+                    backgroundColor: MyTheme.hudCyan),
                 onPressed: _submitPassword,
                 child: const Text('Conectar',
-                    style: TextStyle(color: Colors.black)),
+                    style: TextStyle(color: MyTheme.hudBg)),
               ),
             ],
           ),
@@ -194,6 +222,20 @@ class _QuadCellState extends State<QuadCell> {
       ffi: () => _entry?.ffi,
       connected: () => _entry?.status.value == DvrCellStatus.connected,
     ));
+    widget.onActionsReady?.call(
+      widget.index,
+      QuadCellActions(
+        toggleKeyboard: _toggleKeyboardFromBar,
+        clickLeft: () => _ffi?.inputModel.tap(MouseButtons.left),
+        clickRight: () => _ffi?.inputModel.tap(MouseButtons.right),
+        scrollUp: () => _ffi?.inputModel.scroll(-1),
+        scrollDown: () => _ffi?.inputModel.scroll(1),
+        closeCell: () {
+          MrSessionPool.close(_entry);
+          _model.setSlot(widget.index, null);
+        },
+      ),
+    );
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_firstImageAt != null && mounted) {
         _sessionTime.value =
@@ -217,6 +259,7 @@ class _QuadCellState extends State<QuadCell> {
 
   @override
   void dispose() {
+    widget.onActionsReady?.call(widget.index, null);
     // Desregistra antes de devolver a sessão ao pool: some dos
     // destinos de transferência e, se nenhum outro quadrado usa este
     // cliente, a sessão auxiliar de transferência dele fecha aqui.
@@ -282,7 +325,10 @@ class _QuadCellState extends State<QuadCell> {
 
   Rect? _fitRect(Size box, ui.Image image) {
     if (box.isEmpty || image.width == 0 || image.height == 0) return null;
-    final scale = math.max(box.width / image.width, box.height / image.height); // build 27: preenche o quadrado (cover)
+    // Build 29: contain justo (math.min), igual no desenho e no
+    // toque — ver _QuadImagePainter. Cover (build 27) preenchia,
+    // mas cortava barra de título e barra de tarefas do cliente.
+    final scale = math.min(box.width / image.width, box.height / image.height);
     final w = image.width * scale;
     final h = image.height * scale;
     return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
@@ -416,6 +462,20 @@ class _QuadCellState extends State<QuadCell> {
   // Teclado da tela cheia (mesmo truque da grade)
   // ------------------------------------------------------------------
 
+  /// Teclado pela barra de funções: se este quadrado não está em
+  /// tela cheia, abre em tela cheia primeiro (teclado em quadrado
+  /// pequeno não serve) e então mostra o teclado.
+  void _toggleKeyboardFromBar() {
+    if (!_focused) {
+      _model.focusedIndex.value = widget.index;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_keyboardOpen) _toggleKeyboard();
+      });
+      return;
+    }
+    _toggleKeyboard();
+  }
+
   void _toggleKeyboard() {
     if (_keyboardOpen) {
       _closeKeyboard();
@@ -472,20 +532,36 @@ class _QuadCellState extends State<QuadCell> {
       final selected = _selected;
       return Container(
         decoration: BoxDecoration(
-          color: Colors.black,
+          // Build 29: fundo HUD, não preto — as faixas laterais do
+          // contain justo viram moldura do painel.
+          color: MyTheme.hudPanel,
           border: Border.all(
-            color: focused || selected
-                ? MyTheme.accent
-                : MyTheme.hudBorderCyan,
+            color: focused
+                ? const Color(0xFF8B5CF6) // violeta: tela cheia
+                : selected
+                    ? MyTheme.hudCyan
+                    : MyTheme.hudBorderCyan,
             width: focused || selected ? 2.0 : 1.0,
           ),
           borderRadius: BorderRadius.circular(6),
         ),
-        child: Column(
-          children: [
-            _buildMiniBar(focused),
-            Expanded(child: _buildBody(focused)),
-          ],
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: Stack(
+            children: [
+              // Build 29: a imagem ocupa o quadrado inteiro; a
+              // mini-barra flutua por cima (translúcida) em vez de
+              // roubar ~40 px de altura de cada linha do quad —
+              // em deitado isso era quase 1/3 da altura da tela.
+              Positioned.fill(child: _buildBody(focused)),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: _buildMiniBar(focused),
+              ),
+            ],
+          ),
         ),
       );
     });
@@ -532,7 +608,7 @@ class _QuadCellState extends State<QuadCell> {
 
   Widget _buildMiniBar(bool focused) {
     return Container(
-      color: MyTheme.hudPanel,
+      color: MyTheme.hudPanel.withOpacity(0.88),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
         children: [
@@ -642,7 +718,7 @@ class _QuadCellState extends State<QuadCell> {
 
   Widget _buildImage(bool focused) {
     final ffi = _ffi;
-    if (ffi == null) return Container(color: Colors.black);
+    if (ffi == null) return Container(color: MyTheme.hudPanel);
     final image = AnimatedBuilder(
       animation: ffi.imageModel,
       builder: (context, _) => CustomPaint(
@@ -682,7 +758,7 @@ class _QuadCellState extends State<QuadCell> {
               height: 24,
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: MyTheme.accent,
+                color: MyTheme.hudCyan,
               ),
             ),
             const SizedBox(height: 10),
@@ -720,7 +796,7 @@ class _QuadCellState extends State<QuadCell> {
     VoidCallback? onAction,
   }) {
     return Container(
-      color: Colors.black,
+      color: MyTheme.hudPanel,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -760,12 +836,12 @@ class _QuadCellState extends State<QuadCell> {
                     const SizedBox(height: 12),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: MyTheme.accent,
+                        backgroundColor: MyTheme.hudCyan,
                       ),
                       onPressed: onAction,
                       child: Text(
                         actionLabel,
-                        style: const TextStyle(color: Colors.black),
+                        style: const TextStyle(color: MyTheme.hudBg),
                       ),
                     ),
                   ],
@@ -779,8 +855,16 @@ class _QuadCellState extends State<QuadCell> {
   }
 }
 
-/// Desenha a imagem remota encaixada (contain) no quadrado, igual à
-/// grade DVR.
+/// Desenha a imagem remota no quadrado.
+///
+/// Build 29 — decisão contain justo, não cover: com o quad forçado
+/// deitado, cada quadrado fica ~2,2:1 e a tela do cliente é 16:9
+/// (1,78:1). Cover preencheria cortando ~20% da altura (barra de
+/// título e barra de tarefas somem — justo onde o técnico clica).
+/// Contain mostra a tela inteira no maior tamanho sem deformar;
+/// as faixas laterais são fundo HUD com moldura ciano, não preto
+/// solto. O toque usa o MESMO retângulo (_fitRect, math.min), então
+/// o ponto tocado é o ponto clicado, inclusive nas bordas.
 class _QuadImagePainter extends CustomPainter {
   final ui.Image? image;
 
@@ -790,7 +874,7 @@ class _QuadImagePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final img = image;
     if (img == null || size.isEmpty) return;
-    final scale = math.max(size.width / img.width, size.height / img.height); // build 27: preenche o quadrado (cover)
+    final scale = math.min(size.width / img.width, size.height / img.height);
     final w = img.width * scale;
     final h = img.height * scale;
     final dst = Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
@@ -799,7 +883,16 @@ class _QuadImagePainter extends CustomPainter {
       img,
       src,
       dst,
-      Paint()..filterQuality = FilterQuality.medium,
+      // high: reduzir 1920 para ~360 px com medium borra texto.
+      Paint()..filterQuality = FilterQuality.high,
+    );
+    // Moldura HUD em volta da imagem enquadrada.
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(dst.deflate(0.75), const Radius.circular(4)),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = MyTheme.hudCyan.withOpacity(0.85),
     );
   }
 
