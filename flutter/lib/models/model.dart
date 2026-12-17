@@ -860,7 +860,9 @@ class FfiModel with ChangeNotifier {
       updateCurDisplay(sessionId);
     }
 
-    if (!_pi.isSupportMultiUiSession) {
+    // Build 28: quadrado/pool tem monitor fixo e não mexe no estado
+    // compartilhado de monitor da sessão principal do mesmo cliente.
+    if (!_pi.isSupportMultiUiSession && !mrFixedDisplay) {
       try {
         CurrentDisplayState.find(peerId).value = display;
       } catch (e) {
@@ -1808,10 +1810,12 @@ class FfiModel with ChangeNotifier {
     // no need to wait for the response
     pi.currentDisplay = display;
     updateCurDisplay(sessionId, updateCursorPos: updateCursorPos);
-    try {
-      CurrentDisplayState.find(peerId).value = display;
-    } catch (e) {
-      //
+    if (!mrFixedDisplay) {
+      try {
+        CurrentDisplayState.find(peerId).value = display;
+      } catch (e) {
+        //
+      }
     }
   }
 
@@ -4060,6 +4064,11 @@ class FFI {
   var connType = ConnType.defaultConn;
   var closed = false;
 
+  /// MR Acesso Remoto (build 28): sessão transitória de
+  /// quadrado/grade/pool. Ao fechar, não grava a configuração de tela
+  /// (canvas/monitor) por cima da sessão principal do mesmo cliente.
+  bool mrTransient = false;
+
   /// dialogManager use late to ensure init after main page binding [globalKey]
   late final dialogManager = OverlayDialogManager();
 
@@ -4412,7 +4421,7 @@ class FFI {
       model.dispose();
     }
     _terminalModels.clear();
-    if (imageModel.image != null && !isWebDesktop) {
+    if (imageModel.image != null && !isWebDesktop && !mrTransient) {
       await setCanvasConfig(
           sessionId,
           cursorModel.x,
