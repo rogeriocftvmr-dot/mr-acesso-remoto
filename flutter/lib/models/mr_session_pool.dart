@@ -80,6 +80,11 @@ class MrWarmSession {
   void _start(String? connToken) {
     if (_closed) return;
     _connToken = connToken;
+    // Build 29: rastro mínimo no log (nunca o token em si). Sem isso
+    // o quadrado só mostrava "Conectando/Reconectando" e o erro de
+    // verdade morria dentro da reconexão automática.
+    debugPrint(
+        'MR pool: start $peerId monitor ${displayIndex + 1} token=${connToken != null && connToken.isNotEmpty}');
     status.value = DvrCellStatus.connecting;
     waitText.value = null;
     firstImageAt = null;
@@ -98,6 +103,7 @@ class MrWarmSession {
     ffi.ffiModel.updateEventListener(ffi.sessionId, peerId);
     ffi.imageModel.addCallbackOnFirstImage((String id) {
       if (_closed || _ffi != ffi) return;
+      debugPrint('MR pool: primeira imagem $peerId monitor ${displayIndex + 1}');
       firstImageAt = DateTime.now();
       waitText.value = null;
       status.value = DvrCellStatus.connected;
@@ -205,6 +211,8 @@ class MrWarmSession {
         title == 'Connection Error' ||
         type == 'restarting' ||
         type == 'restarting-show') {
+      debugPrint(
+          'MR pool: erro $peerId monitor ${displayIndex + 1} type=$type title=$title text=$text');
       _progressTimer?.cancel();
       if (_isPermanentError(text)) {
         _showError(title, text);
@@ -423,6 +431,10 @@ class MrSessionPool {
     required String? connToken,
   }) {
     if (connToken == null || connToken.isEmpty) return;
+    // Build 29: guarda o token fresco da principal. A reconexão de
+    // uma irmã lê daqui primeiro; sem isto ela reusava o token da
+    // abertura anterior (rota velha) ou o token com que nasceu.
+    MrSiblingTokens.remember(peerId, connToken);
     final count = displayCount < 1
         ? 1
         : (displayCount > maxPerPeer ? maxPerPeer : displayCount);
@@ -455,14 +467,29 @@ class MrSessionPool {
   }) {
     final key = _key(peerId, displayIndex);
     final existing = _sessions[key];
+    final hasToken = connToken != null && connToken.isNotEmpty;
+    final existingFailed = existing != null &&
+        (existing.status.value == DvrCellStatus.error ||
+            existing.status.value == DvrCellStatus.noProgress);
+    // Build 29: sessão que nasceu SEM token (grade DVR aberta antes
+    // da principal, por exemplo) e ainda não conectou não pode ser
+    // adotada pelo quad/pré-aquecimento como se fosse irmã: ela está
+    // esperando senha/aceite por conta própria. Com token fresco na
+    // mão e ninguém adotando, troca por uma irmã de verdade. Sessão
+    // já conectada fica (imagem pronta, autorização já passou).
+    final existingWithoutToken = existing != null &&
+        hasToken &&
+        existing.status.value != DvrCellStatus.connected &&
+        (existing._connToken == null || existing._connToken!.isEmpty);
     if (existing != null &&
         !existing.closed &&
-        freshIfFailed &&
         existing._adopters == 0 &&
-        (existing.status.value == DvrCellStatus.error ||
-            existing.status.value == DvrCellStatus.noProgress)) {
-      // Aquecida que morreu no caminho: quem abre o quad agora ganha
-      // uma tentativa nova na hora, não a tela de erro da aquecida.
+        ((freshIfFailed && existingFailed) ||
+            (hasToken && existingFailed) ||
+            existingWithoutToken)) {
+      // Aquecida que morreu no caminho (ou nasceu sem token): quem
+      // abre o quad agora ganha uma tentativa nova na hora, não a
+      // tela de erro/espera da aquecida.
       _sessions.remove(key);
       existing._close();
     } else if (existing != null && !existing.closed) {
