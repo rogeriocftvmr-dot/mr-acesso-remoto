@@ -118,8 +118,9 @@ class _QuadPageState extends State<QuadPage> {
     return WillPopScope(
       onWillPop: _confirmClose,
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: MyTheme.hudBg, // build 27
         appBar: AppBar(
+          toolbarHeight: MediaQuery.of(context).orientation == Orientation.landscape ? 40 : 56, // build 27: deitado compacto
           backgroundColor: MyTheme.hudPanel,
           leading: IconButton(
             icon: const Icon(Icons.arrow_back, color: Colors.white),
@@ -137,14 +138,12 @@ class _QuadPageState extends State<QuadPage> {
           actions: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: Image.asset(
-                  'assets/icon.png',
-                  width: 30,
-                  height: 30,
-                  fit: BoxFit.cover,
-                ),
+              // Build 27: águia oficial transparente, sem quadrado preto.
+              child: Image.asset(
+                'assets/icon.png',
+                width: 34,
+                height: 34,
+                fit: BoxFit.contain,
               ),
             ),
           ],
@@ -216,7 +215,7 @@ class _QuadPageState extends State<QuadPage> {
       model: _model,
       startDelay: fullscreen
           ? Duration.zero
-          : Duration(milliseconds: 700 * index),
+          : Duration(milliseconds: 250 * index) // build 27: abertura rápida,
       onChangeSlot: () => _showSlotSheet(index),
     );
   }
@@ -225,7 +224,7 @@ class _QuadPageState extends State<QuadPage> {
   Widget _buildEmptySlot(int index) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.black,
+        color: MyTheme.hudPanel, // build 27
         border: Border.all(color: MyTheme.hudBorderCyan, width: 1.0),
         borderRadius: BorderRadius.circular(6),
       ),
