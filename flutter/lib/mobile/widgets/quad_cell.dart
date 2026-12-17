@@ -21,6 +21,7 @@ import '../../models/platform_model.dart';
 import '../../models/quad_model.dart';
 import '../../models/quad_transfer.dart';
 import '../../common/widgets/quad_transfer_sheet.dart';
+import 'mr_cursor_overlay.dart';
 
 /// Um quadrado do quad.
 ///
@@ -51,6 +52,10 @@ import '../../common/widgets/quad_transfer_sheet.dart';
 /// nenhuma ação mexe em conexão, token ou pool.
 class QuadCellActions {
   final VoidCallback toggleKeyboard;
+
+  /// Build 30: troca mouse/trackpad <-> toque direto neste quadrado.
+  final VoidCallback toggleMouseMode;
+  final bool Function() isMouseMode;
   final VoidCallback clickLeft;
   final VoidCallback clickRight;
   final VoidCallback scrollUp;
@@ -59,6 +64,8 @@ class QuadCellActions {
 
   const QuadCellActions({
     required this.toggleKeyboard,
+    required this.toggleMouseMode,
+    required this.isMouseMode,
     required this.clickLeft,
     required this.clickRight,
     required this.scrollUp,
@@ -180,6 +187,17 @@ class _QuadCellState extends State<QuadCell> {
   bool _keyboardOpen = false;
   bool _resettingText = false;
 
+  /// Build 30: modo mouse/trackpad (padrão) — arrastar o dedo
+  /// movimenta o cursor visível sem apertar botão; toque clica onde
+  /// o cursor está; segurar e arrastar seleciona/arrasta. Modo
+  /// toque direto: o dedo clica/arrasta onde toca (comportamento
+  /// anterior). Troca na mini-barra e na barra de funções.
+  bool _mouseMode = true;
+
+  /// Última posição remota do cursor mandada por esta célula
+  /// (desenho imediato da seta, sem esperar o cliente responder).
+  final ValueNotifier<Offset?> _cursorRemotePos = ValueNotifier(null);
+
   final Map<int, Offset> _pointers = {};
   Timer? _longPressTimer;
   Timer? _singleTapTimer;
@@ -226,6 +244,10 @@ class _QuadCellState extends State<QuadCell> {
       widget.index,
       QuadCellActions(
         toggleKeyboard: _toggleKeyboardFromBar,
+        toggleMouseMode: () {
+          if (mounted) setState(() => _mouseMode = !_mouseMode);
+        },
+        isMouseMode: () => _mouseMode,
         clickLeft: () => _ffi?.inputModel.tap(MouseButtons.left),
         clickRight: () => _ffi?.inputModel.tap(MouseButtons.right),
         scrollUp: () => _ffi?.inputModel.scroll(-1),
@@ -249,6 +271,10 @@ class _QuadCellState extends State<QuadCell> {
         ffi.inputModel.enterOrLeave(true);
         entry.unmuteAudio();
         entry.setQuality(kRemoteImageQualityBalanced);
+        // Build 30: tela cheia não nasce preta — pede o quadro
+        // completo ao abrir (a troca de qualidade sozinha esperava
+        // o próximo movimento na tela do cliente).
+        entry.requestRefresh();
       } else {
         entry.muteAudio();
         entry.setQuality(kRemoteImageQualityLow);
@@ -268,6 +294,7 @@ class _QuadCellState extends State<QuadCell> {
     _longPressTimer?.cancel();
     _singleTapTimer?.cancel();
     _focusedWorker?.dispose();
+    _cursorRemotePos.dispose();
     _textController.dispose();
     _keyboardFocusNode.dispose();
     _passwordController.dispose();
@@ -357,7 +384,46 @@ class _QuadCellState extends State<QuadCell> {
     final ffi = _ffi;
     final remote = _toRemote(local);
     if (ffi == null || remote == null) return;
+    _cursorRemotePos.value = remote;
     ffi.inputModel.moveMouse(remote.dx, remote.dy);
+  }
+
+  /// Modo mouse: anda o cursor pelo deslocamento do dedo
+  /// (trackpad), com leve aceleração para atravessar a tela sem
+  /// precisar de vários arrastos. Não aperta botão nenhum.
+  void _moveCursorBy(Offset deltaLocal) {
+    final ffi = _ffi;
+    final image = ffi?.imageModel.image;
+    if (ffi == null || image == null) return;
+    final fit = _fitRect(_bodySize, image);
+    if (fit == null || fit.isEmpty) return;
+    final rect = ffi.ffiModel.rect;
+    final originX = rect?.left ?? 0;
+    final originY = rect?.top ?? 0;
+    final remoteW = rect?.width ?? image.width.toDouble();
+    final remoteH = rect?.height ?? image.height.toDouble();
+    final current = _cursorRemotePos.value ??
+        (ffi.cursorModel.offset.dx < -9000
+            ? Offset(originX + remoteW / 2, originY + remoteH / 2)
+            : ffi.cursorModel.offset);
+    const gain = 1.7;
+    final next = Offset(
+      (current.dx + deltaLocal.dx / fit.width * remoteW * gain)
+          .clamp(originX, originX + remoteW - 1),
+      (current.dy + deltaLocal.dy / fit.height * remoteH * gain)
+          .clamp(originY, originY + remoteH - 1),
+    );
+    _cursorRemotePos.value = next;
+    ffi.inputModel.moveMouse(next.dx, next.dy);
+  }
+
+  /// Clique onde o cursor está (modo mouse), sem mover para o dedo.
+  void _tapAtCursor(MouseButtons button) {
+    final ffi = _ffi;
+    if (ffi == null) return;
+    final pos = _cursorRemotePos.value;
+    if (pos != null) ffi.inputModel.moveMouse(pos.dx, pos.dy);
+    ffi.inputModel.tap(button);
   }
 
   /// No quad: um toque seleciona e move o mouse; dois toques abrem.
@@ -383,12 +449,19 @@ class _QuadCellState extends State<QuadCell> {
     _downAt = DateTime.now();
     _dragging = false;
     _rightClicked = false;
-    _moveTo(event.localPosition);
+    // Build 30: no modo mouse o cursor NÃO pula para o dedo ao
+    // encostar (senão volta a selecionar onde tocou); no toque
+    // direto, pula como antes.
+    if (!_mouseMode) _moveTo(event.localPosition);
     _longPressTimer?.cancel();
     _longPressTimer = Timer(const Duration(milliseconds: 500), () {
       if (!mounted || _dragging || _pointers.length != 1) return;
       _rightClicked = true;
-      _ffi?.inputModel.tap(MouseButtons.right);
+      if (_mouseMode) {
+        _tapAtCursor(MouseButtons.right);
+      } else {
+        _ffi?.inputModel.tap(MouseButtons.right);
+      }
     });
   }
 
@@ -404,9 +477,36 @@ class _QuadCellState extends State<QuadCell> {
       }
       return;
     }
-    if (_pointers.length != 1 || _rightClicked) return;
+    if (_pointers.length != 1) return;
     final down = _downPos;
     if (down == null) return;
+    if (_mouseMode && _rightClicked && !_dragging) {
+      // Segurar e arrastar no modo mouse: vira seleção/arrasto com
+      // o botão esquerdo apertado onde o cursor está.
+      if ((event.localPosition - down).distance > 12) {
+        _dragging = true;
+        final pos = _cursorRemotePos.value;
+        if (pos != null) _ffi?.inputModel.moveMouse(pos.dx, pos.dy);
+        _ffi?.inputModel.tapDown(MouseButtons.left);
+      }
+      return;
+    }
+    if (_mouseMode && _dragging) {
+      if (previous != null) {
+        _moveCursorBy(event.localPosition - previous);
+      }
+      return;
+    }
+    if (_rightClicked) return;
+    if (_mouseMode && !_dragging) {
+      // Trackpad: arrastar só movimenta o cursor visível.
+      // Segurar (clique direito) e depois arrastar vira seleção:
+      // tratado abaixo quando _dragging liga pelo segurar+arrastar.
+      if (previous != null) {
+        _moveCursorBy(event.localPosition - previous);
+      }
+      return;
+    }
     if (!_dragging && (event.localPosition - down).distance > 10) {
       _longPressTimer?.cancel();
       _singleTapTimer?.cancel();
@@ -423,7 +523,7 @@ class _QuadCellState extends State<QuadCell> {
     _longPressTimer?.cancel();
     if (!wasSingle) return;
     if (_dragging) {
-      _moveTo(event.localPosition);
+      if (!_mouseMode) _moveTo(event.localPosition);
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     } else if (!_rightClicked) {
@@ -437,8 +537,12 @@ class _QuadCellState extends State<QuadCell> {
       } else {
         _singleTapTimer = Timer(const Duration(milliseconds: 250), () {
           if (!mounted) return;
-          _moveTo(pos);
-          _ffi?.inputModel.tap(MouseButtons.left);
+          if (_mouseMode) {
+            _tapAtCursor(MouseButtons.left);
+          } else {
+            _moveTo(pos);
+            _ffi?.inputModel.tap(MouseButtons.left);
+          }
         });
       }
     }
@@ -637,8 +741,16 @@ class _QuadCellState extends State<QuadCell> {
                   _sessionTime.value,
                   style: TextStyle(color: Colors.grey[400], fontSize: 12),
                 )),
-          if (focused)
-            _miniBarButton(Icons.keyboard, 'Teclado', _toggleKeyboard)
+          if (focused) ...[
+            _miniBarButton(
+              _mouseMode ? Icons.mouse : Icons.touch_app,
+              _mouseMode
+                  ? 'Mouse — tocar para toque direto'
+                  : 'Toque direto — tocar para mouse',
+              () => setState(() => _mouseMode = !_mouseMode),
+            ),
+            _miniBarButton(Icons.keyboard, 'Teclado', _toggleKeyboard),
+          ]
           else ...[
             _miniBarButton(
               Icons.swap_horiz,
@@ -697,8 +809,19 @@ class _QuadCellState extends State<QuadCell> {
             fit: StackFit.expand,
             children: [
               _buildImage(focused),
+              // Build 30: cursor do cliente sempre visível.
+              if (_ffi != null)
+                Positioned.fill(
+                  child: MrCursorOverlay(
+                    ffi: _ffi!,
+                    bodySize: _bodySize,
+                    fitRect: _fitRect,
+                    localRemotePos: _cursorRemotePos,
+                  ),
+                ),
               if (_status.value == DvrCellStatus.connecting ||
-                  _status.value == DvrCellStatus.idle)
+                  _status.value == DvrCellStatus.idle ||
+                  _ffi?.imageModel.image == null)
                 _buildConnectingOverlay(),
               // Build 28: progresso/erro da transferência dentro do
               // próprio quadrado, sem diálogo por cima do quad.
