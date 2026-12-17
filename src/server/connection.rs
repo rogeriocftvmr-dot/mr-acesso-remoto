@@ -2241,6 +2241,13 @@ impl Connection {
         } else if sub_service {
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
+                if self.sibling_authorized {
+                    // MR Acesso Remoto (build 28): quadro completo já.
+                    // Assinante novo numa tela parada pode não gerar
+                    // quadro novo; o refresh força o keyframe imediato
+                    // em vez de esperar o próximo movimento da tela.
+                    self.refresh_video_display(Some(self.display_idx));
+                }
             }
         }
         true
@@ -2674,11 +2681,22 @@ impl Connection {
         false
     }
 
-    /// MR Acesso Remoto: já existe sessão remota VIVA deste mesmo técnico
-    /// (mesma SessionKey completa, inclusive o session_id aleatório) vinda
-    /// do mesmo IP? Então esta conexão é irmã dela (quad/grade DVR) e pode
-    /// herdar a autorização que a primeira já passou (senha/clique/2FA).
-    /// Teto de 16 irmãs vivas por chave: principal + 15.
+    /// MR Acesso Remoto: já existe sessão remota VIVA deste mesmo
+    /// técnico (mesma SessionKey completa, inclusive o session_id
+    /// aleatório de 64 bits)? Então esta conexão é irmã dela
+    /// (quad/grade DVR/pool) e pode herdar a autorização que a
+    /// primeira já passou (senha/clique/2FA). Teto de 16 irmãs vivas
+    /// por chave: principal + 15.
+    ///
+    /// Build 28: sem exigir o mesmo IP. O IP nunca foi a prova: via
+    /// relay, todo mundo chega com o IP do servidor relay (igualdade
+    /// não autentica ninguém), e principal via P2P com irmã via relay
+    /// (ou IPv4 x IPv6) nunca casava — o quadrado esperava aceite por
+    /// até 180 s. A prova é a SessionKey completa: o session_id só
+    /// trafega dentro do canal cifrado com este host e adivinhar são
+    /// 2^-64, com a sessão principal viva e o teto de irmãs. Quem não
+    /// passou pela primeira autorização continua caindo em
+    /// senha/clique/2FA como sempre.
     fn has_authorized_sibling(&self) -> bool {
         let key = self.session_key();
         if key.session_id == 0 {
@@ -2691,7 +2709,6 @@ impl Connection {
                 c.conn_id != self.inner.id()
                     && c.conn_type == AuthConnType::Remote
                     && c.session_key == key
-                    && c.ip == self.ip
             })
             .count();
         siblings >= 1 && siblings < 16
@@ -3078,9 +3095,15 @@ impl Connection {
                     || self.is_recent_session(false)
                     || self.validate_password(allow_logon_screen_password))
             {
-                // Sessão irmã (quad/grade) de uma já autorizada e viva:
-                // sem novo clique no CM e sem gastar a senha temporária.
+                // Sessão irmã (quad/grade/pool) de uma já autorizada e
+                // viva: sem novo clique no CM e sem gastar a senha
+                // temporária.
                 self.sibling_authorized = true;
+                log::info!(
+                    "MR sessao irma autorizada: peer {} de {}",
+                    lr.my_id,
+                    self.ip
+                );
                 if !self.send_logon_response_and_keep_alive().await {
                     return false;
                 }
@@ -4819,6 +4842,14 @@ impl Connection {
                 );
             }
             drop(lock);
+            if self.sibling_authorized {
+                // MR Acesso Remoto (build 28): irmã trocou de monitor,
+                // quadro completo do monitor novo sem esperar a tela
+                // se mexer.
+                for display in valid_add.iter().chain(valid_set.iter()) {
+                    self.refresh_video_display(Some(*display));
+                }
+            }
         }
     }
 
