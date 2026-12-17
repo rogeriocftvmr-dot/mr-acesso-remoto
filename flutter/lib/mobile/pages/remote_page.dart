@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -609,14 +610,31 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   gFFI.canvasModel.updateViewStyle();
                                 });
                               }
-                              return Container(
-                                color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
-                                    ? getBodyForMobile()
-                                    : RawTouchGestureDetectorRegion(
-                                        child: getBodyForMobile(),
-                                        ffi: gFFI,
-                                      ),
+                              // Build 29 (visual): mede a área REAL
+                              // da imagem (já sem barra de funções e
+                              // sem área segura) e entrega ao canvas,
+                              // que enquadra justo e centrado nela.
+                              // Antes a conta usava a janela inteira
+                              // e a tela nascia deslocada no preto.
+                              return LayoutBuilder(
+                                builder: (ctx, constraints) {
+                                  WidgetsBinding.instance
+                                      .addPostFrameCallback((_) {
+                                    if (mounted) {
+                                      gFFI.canvasModel.setMobileViewportSize(
+                                          constraints.biggest);
+                                    }
+                                  });
+                                  return Container(
+                                    color: MyTheme.hudBg,
+                                    child: inputModel.isPhysicalMouse.value
+                                        ? getBodyForMobile()
+                                        : RawTouchGestureDetectorRegion(
+                                            child: getBodyForMobile(),
+                                            ffi: gFFI,
+                                          ),
+                                  );
+                                },
                               );
                             }),
                           ),
@@ -667,6 +685,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     IconButton(
                       color: Colors.white,
                       icon: Icon(Icons.clear),
+                      tooltip: 'Fechar sessão',
                       onPressed: () {
                         clientClose(sessionId, gFFI);
                       },
@@ -674,6 +693,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     IconButton(
                       color: Colors.white,
                       icon: Icon(Icons.tv),
+                      tooltip: 'Monitores e opções de tela',
                       onPressed: () {
                         setState(() => _showEdit = false);
                         showOptions(context, widget.id, gFFI.dialogManager,
@@ -697,6 +717,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               IconButton(
                                   color: Colors.white,
                                   icon: Icon(Icons.keyboard),
+                                  tooltip: 'Teclado',
                                   onPressed: openKeyboard),
                               IconButton(
                                 color: Colors.white,
@@ -709,6 +730,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               IconButton(
                                   color: Colors.white,
                                   icon: Icon(Icons.keyboard),
+                                  tooltip: 'Teclado',
                                   onPressed: openKeyboard),
                               IconButton(
                                 color: Colors.white,
@@ -739,23 +761,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   ))
                         ]) +
                   [
-                    // MR Acesso Remoto: águia sempre visível na barra da
-                                        // sessão, do lado dos três pontinhos.
-                                        Padding(
+                    // MR Acesso Remoto: águia oficial transparente
+                    // sempre visível na barra da sessão, do lado dos
+                    // três pontinhos. Build 29: contain, sem corte e
+                    // sem quadrado preto atrás (cover cortava a águia).
+                    Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: Image.asset(
-                          'assets/icon.png',
-                          width: 28,
-                          height: 28,
-                          fit: BoxFit.cover,
-                        ),
+                      child: Image.asset(
+                        'assets/icon.png',
+                        width: 28,
+                        height: 28,
+                        fit: BoxFit.contain,
                       ),
                     ),
                                           IconButton(
                       color: Colors.white,
                       icon: Icon(Icons.more_vert),
+                      tooltip: 'Mais opções',
                       onPressed: () {
                         setState(() => _showEdit = false);
                         showActions(widget.id);
@@ -782,12 +804,77 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
 
+  /// Build 29 (visual): moldura HUD em volta da tela remota
+  /// enquadrada. Em pé, uma tela remota deitada (16:9) no maior
+  /// tamanho sem deformar ocupa a largura toda e sobra faixa em
+  /// cima/embaixo por geometria — a faixa deixa de ser preto solto
+  /// e vira fundo HUD com a águia oficial transparente, e a imagem
+  /// ganha borda ciano/violeta seguindo zoom e arrasto. Toque não
+  /// muda: a moldura é só desenho (IgnorePointer) e o mapeamento
+  /// continua sendo o do canvas (x, y, escala).
+  Widget _buildRemoteFrame() {
+    return AnimatedBuilder(
+      animation: gFFI.canvasModel,
+      builder: (context, _) {
+        final c = gFFI.canvasModel;
+        final w = c.getDisplayWidth() * c.scale;
+        final h = c.getDisplayHeight() * c.scale;
+        if (w <= 0 || h <= 0 || gFFI.imageModel.image == null) {
+          return const Offstage();
+        }
+        return Positioned(
+          left: c.x,
+          top: c.y + c.getAdjustY(),
+          width: w,
+          height: h,
+          child: IgnorePointer(
+            child: Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: MyTheme.hudCyan, width: 1.5),
+                borderRadius: BorderRadius.circular(6),
+                boxShadow: [
+                  BoxShadow(
+                    color: MyTheme.hudCyan.withOpacity(0.25),
+                    blurRadius: 18,
+                  ),
+                  const BoxShadow(
+                    color: Color(0x668B5CF6),
+                    blurRadius: 28,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget getBodyForMobile() {
     return Container(
-        color: MyTheme.canvasColor,
+        color: MyTheme.hudBg,
         child: Stack(children: () {
           final paints = [
+            // Águia oficial transparente nas faixas do enquadramento
+            // (sem quadrado preto, sem redesenhar): aparece só onde
+            // a tela remota não cobre.
+            const Positioned.fill(
+              child: IgnorePointer(
+                child: Center(
+                  child: Opacity(
+                    opacity: 0.14,
+                    child: Image(
+                      image: AssetImage('assets/icon.png'),
+                      width: 180,
+                      height: 180,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
+              ),
+            ),
             ImagePaint(ffiModel: gFFI.ffiModel),
+            _buildRemoteFrame(),
             Positioned(
               top: 10,
               right: 10,
@@ -1091,7 +1178,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(5.0),
           ),
-          backgroundColor: active == true ? MyTheme.accent80 : null,
+          backgroundColor: active == true ? MyTheme.hudCyan.withOpacity(0.8) : null,
         ),
         child: icon != null
             ? Icon(icon, size: 14, color: Colors.white)
@@ -1297,10 +1384,48 @@ class ImagePaint extends StatelessWidget {
     }
     final adjust = c.getAdjustY();
     return CustomPaint(
-      painter: ImagePainter(
+      painter: _MrRemoteImagePainter(
           image: m.image, x: c.x / s, y: (c.y + adjust) / s, scale: s),
     );
   }
+}
+
+/// Build 29 (visual): mesmo desenho do ImagePainter original
+/// (canvas escalado, imagem em x/y), com duas correções de
+/// nitidez/precisão: FilterQuality.high na redução (1920 -> largura
+/// do celular borrava com medium) e sem truncar a posição para
+/// inteiro (o toInt deslocava a imagem até 1 px do ponto do toque).
+class _MrRemoteImagePainter extends CustomPainter {
+  final ui.Image? image;
+  final double x;
+  final double y;
+  final double scale;
+
+  _MrRemoteImagePainter({
+    required this.image,
+    required this.x,
+    required this.y,
+    required this.scale,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final img = image;
+    if (img == null || x.isNaN || y.isNaN || scale == 0) return;
+    canvas.scale(scale, scale);
+    canvas.drawImage(
+      img,
+      Offset(x, y),
+      Paint()..filterQuality = FilterQuality.high,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_MrRemoteImagePainter oldDelegate) =>
+      oldDelegate.image != image ||
+      oldDelegate.x != x ||
+      oldDelegate.y != y ||
+      oldDelegate.scale != scale;
 }
 
 class CursorPaint extends StatelessWidget {
@@ -1409,11 +1534,11 @@ void showOptions(
               width: 40,
               height: 40,
               decoration: BoxDecoration(
-                  border: Border.all(color: MyTheme.accent),
+                  border: Border.all(color: MyTheme.hudCyan),
                   borderRadius: BorderRadius.circular(2)),
               child: Center(
                   child: Icon(Icons.grid_view,
-                      size: 22, color: MyTheme.accent)))));
+                      size: 22, color: MyTheme.hudCyan)))));
     }
     displays.add(Padding(
         padding: const EdgeInsets.only(top: 8),
