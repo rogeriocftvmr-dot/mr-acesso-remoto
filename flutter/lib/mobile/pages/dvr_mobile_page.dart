@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
@@ -34,15 +35,32 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
   bool _loggingIn = false;
   bool _loginPendente = false;
 
+  /// Build 30: ações de cada quadro para a barra de funções.
+  final Map<String, DvrCellActions> _cellActions = {};
+  bool _showBar = true;
+  Timer? _reabrirTimer;
+
   @override
   void initState() {
     super.initState();
     _model = DvrModel();
-    // Abriu o painel, os clientes marcados entram sozinhos (build 23):
-    // ninguém precisa apertar "Logar todos". O botão continua como
-    // reforço manual para quem ficou de fora ou falhou.
+    // Build 30: painel DVR deitado, igual ao quad (grade 2x2 em pé
+    // espreme as telas); sair devolve a orientação livre.
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    // Abriu o painel, a grade entra COMPLETA sozinha (build 30):
+    // até 4 clientes cadastrados, marcados primeiro. Reentrar
+    // depois de voltar adota as sessões que ficaram no pool.
     _model.loadClients().then((_) {
-      if (mounted) _logarTodos();
+      if (!mounted) return;
+      _logarTodos();
+      // Reforço: quem não montou na primeira passada (cadastro
+      // lendo, teto contando quadro velho) entra na segunda.
+      _reabrirTimer = Timer(const Duration(milliseconds: 1600), () {
+        if (mounted) _logarTodos();
+      });
     });
     // Grade aberta segura o serviço de segundo plano (contagem de
     // referência: fechar um quadro não mata o serviço dos outros) e
@@ -54,7 +72,13 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
 
   @override
   void dispose() {
-    _model.disconnectAll();
+    _reabrirTimer?.cancel();
+    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    // Build 30: sair do painel NÃO desconecta ninguém. As células
+    // devolvem as sessões ao pool ao desmontar; reabrir o painel
+    // adota as mesmas, com imagem pronta. Desconectar de verdade é
+    // só pelo botão explícito (quadro, "Desconectar todos" ou
+    // "Fechar painel e desconectar" no Mais opções).
     MrKeepalive.release();
     MrUpdateService.sessionEnded();
     super.dispose();
@@ -75,8 +99,15 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
     }
     _loggingIn = true;
     try {
-      final targets = _model.clients
-          .where((c) => c.selected && _model.cellConnected[c.id] != true)
+      // Grade completa: marcados primeiro; se sobrar lugar no teto
+      // de 4, completa com os demais cadastrados. Antes, cliente
+      // desmarcado (ou marcação perdida) fazia reentrar sem as 4
+      // telas e ninguém entendia por quê.
+      final marcados = _model.clients.where((c) => c.selected).toList();
+      final resto = _model.clients.where((c) => !c.selected).toList();
+      final targets = [...marcados, ...resto]
+          .take(DvrModel.maxLiveCellsMobile)
+          .where((c) => _model.cellConnected[c.id] != true)
           .toList();
       var live = _model.slots.where((s) => s.mounted).length;
       var ficouDeFora = false;
@@ -98,7 +129,7 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
           final startedAt = slot.startedAt;
           final travado = startedAt != null &&
               DateTime.now().difference(startedAt) >
-                  const Duration(seconds: 60);
+                  const Duration(seconds: 25);
           if (!travado) continue;
         }
         _model.connectClient(client);
@@ -118,16 +149,19 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
     }
   }
 
-  Future<void> _confirmClose() async {
+  /// Fechar DE VERDADE (só pelo Mais opções): desconecta todos e
+  /// sai. Voltar/X nunca passa por aqui (build 30).
+  Future<void> _confirmCloseAndDisconnect() async {
     var close = true;
     if (_model.connectedCount > 0) {
       close = await showDialog<bool>(
             context: context,
             builder: (context) => AlertDialog(
-              title: const Text('Fechar o painel DVR'),
+              title: const Text('Fechar e desconectar'),
               content: const Text(
-                'Fechar o painel desconecta os clientes que estão ao vivo. '
-                'Fechar mesmo?',
+                'Isso desconecta os clientes que estão ao vivo. '
+                'Para só voltar sem desconectar, use o botão de voltar. '
+                'Desconectar mesmo?',
               ),
               actions: [
                 TextButton(
@@ -144,6 +178,18 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
           false;
     }
     if (!close || !mounted) return;
+    MrSessionPool.closeAll();
+    _model.disconnectAll();
+    Navigator.of(context).pop();
+  }
+
+  /// Voltar é só voltar: tela cheia -> grade -> sai do painel,
+  /// sem diálogo e sem desconectar ninguém.
+  void _voltar() {
+    if (_model.focusedCellId.value != null) {
+      _model.focusedCellId.value = null;
+      return;
+    }
     Navigator.of(context).pop();
   }
 
@@ -151,16 +197,23 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
   Widget build(BuildContext context) {
     return WillPopScope(
       onWillPop: () async {
-        // Em tela cheia, o voltar do celular retorna à grade.
-        if (_model.focusedCellId.value != null) {
-          _model.focusedCellId.value = null;
-          return false;
-        }
-        await _confirmClose();
+        _voltar();
         return false;
       },
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: MyTheme.hudBg,
+        floatingActionButton: _showBar
+            ? null
+            : FloatingActionButton(
+                mini: true,
+                backgroundColor: MyTheme.hudCyan,
+                tooltip: 'Mostrar barra de funções',
+                onPressed: () => setState(() => _showBar = true),
+                child: Icon(Icons.expand_less, color: MyTheme.hudBg),
+              ),
+        // Build 30: barra de funções igual à da sessão única e à
+        // do quad, também no Painel DVR.
+        bottomNavigationBar: _showBar ? _buildFunctionBar() : null,
         body: SafeArea(
           child: Column(
             children: [
@@ -175,18 +228,15 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
 
   Widget _buildHeader() {
     return Container(
-      color: Colors.black,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      color: MyTheme.hudBg,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       child: Row(
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.asset(
-              'assets/icon.png',
-              height: 40,
-              width: 40,
-              fit: BoxFit.cover,
-            ),
+          Image.asset(
+            'assets/icon.png',
+            height: 36,
+            width: 36,
+            fit: BoxFit.contain,
           ),
           const SizedBox(width: 10),
           const Column(
@@ -196,7 +246,7 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
               Text(
                 'MR Acesso Remoto',
                 style: TextStyle(
-                  color: MyTheme.accent,
+                  color: Colors.white,
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
                 ),
@@ -219,31 +269,305 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
             tooltip: 'Clientes',
             onPressed: () => DvrClientsSheet.show(context, _model),
           ),
-          IconButton(
-            icon: const Icon(Icons.stop_circle_outlined, color: Colors.white70),
-            tooltip: 'Desconectar todos',
-            onPressed: () {
-              // Desconectar todos é fechar de verdade, não devolver
-              // ao pool. (Fechar a página, sim, devolve: reabrir a
-              // grade adota as sessões aquecidas.)
-              MrSessionPool.closeAll();
-              _model.disconnectAll();
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.close, color: Colors.white70),
-            tooltip: 'Fechar painel',
-            onPressed: _confirmClose,
-          ),
           // Só o ícone: com o texto "Logar todos" o cabeçalho estourava
           // a largura do celular em pé. Como agora entra sozinho, o
           // botão é reforço manual.
           IconButton(
-            icon: const Icon(Icons.play_circle_fill, color: MyTheme.accent),
+            icon: const Icon(Icons.play_circle_fill, color: MyTheme.hudCyan),
             tooltip: 'Logar todos',
             onPressed: _logarTodos,
           ),
         ],
+      ),
+    );
+  }
+
+
+  /// Quadro que a barra comanda: o de tela cheia, senão o primeiro
+  /// montado/conectado da grade.
+  String? get _barClientId {
+    final focused = _model.focusedCellId.value;
+    if (focused != null) return focused;
+    for (final slot in _model.slots) {
+      if (slot.mounted && _cellActions.containsKey(slot.client.id)) {
+        return slot.client.id;
+      }
+    }
+    return _cellActions.keys.isEmpty ? null : _cellActions.keys.first;
+  }
+
+  DvrCellActions? get _barActions {
+    final id = _barClientId;
+    return id == null ? null : _cellActions[id];
+  }
+
+  Widget _barButton(IconData icon, String tooltip, VoidCallback? onPressed,
+      {bool active = false}) {
+    return IconButton(
+      icon: Icon(icon,
+          color: active ? MyTheme.hudCyan : Colors.white, size: 22),
+      tooltip: tooltip,
+      onPressed: onPressed,
+    );
+  }
+
+  /// Build 30: barra de funções do Painel DVR — a mesma da sessão
+  /// única e do quad: voltar, monitores 1/2/3, grade, teclado,
+  /// mouse, águia, mais opções e recolher. Age no quadro em tela
+  /// cheia (ou no primeiro da grade); trocar de monitor aqui troca
+  /// a tela daquele quadro, sem reconectar.
+  Widget _buildFunctionBar() {
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(
+          top: BorderSide(color: MyTheme.hudCyan, width: 1.5),
+        ),
+      ),
+      child: BottomAppBar(
+        elevation: 10,
+        color: MyTheme.hudPanel,
+        child: Obx(() {
+          final focused = _model.focusedCellId.value;
+          final actions = _barActions;
+          final monitors = actions?.displayCount() ?? 0;
+          final current = actions?.currentDisplay() ?? 0;
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _barButton(Icons.clear, 'Voltar', _voltar),
+                      for (var i = 0; i < monitors && i < 4; i++)
+                        InkWell(
+                          onTap: () => actions?.switchDisplay(i),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            margin: const EdgeInsets.symmetric(horizontal: 2),
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: i == current
+                                    ? MyTheme.hudCyan
+                                    : MyTheme.hudBorderCyan,
+                                width: i == current ? 2 : 1,
+                              ),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Center(
+                              child: Text(
+                                '${i + 1}',
+                                style: TextStyle(
+                                  color: i == current
+                                      ? MyTheme.hudCyan
+                                      : Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      _barButton(
+                        Icons.grid_view,
+                        focused != null ? 'Voltar à grade' : 'Grade DVR',
+                        () {
+                          if (focused != null) {
+                            _model.focusedCellId.value = null;
+                          }
+                        },
+                        active: focused == null,
+                      ),
+                      _barButton(Icons.keyboard, 'Teclado', () {
+                        final a = _barActions;
+                        if (a == null) {
+                          showToast('Nenhum cliente conectado ainda.');
+                          return;
+                        }
+                        a.toggleKeyboard();
+                      }),
+                      _barButton(Icons.mouse, 'Mouse', _showMouseSheet),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Image.asset(
+                          'assets/icon.png',
+                          width: 28,
+                          height: 28,
+                          fit: BoxFit.contain,
+                        ),
+                      ),
+                      _barButton(
+                          Icons.more_vert, 'Mais opções', _showMoreSheet),
+                    ],
+                  ),
+                ),
+              ),
+              _barButton(Icons.expand_more, 'Recolher barra',
+                  () => setState(() => _showBar = false)),
+            ],
+          );
+        }),
+      ),
+    );
+  }
+
+  void _showMouseSheet() {
+    final actions = _barActions;
+    if (actions == null) {
+      showToast('Nenhum cliente conectado ainda.');
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MyTheme.hudPanel,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                  actions.isMouseMode() ? Icons.touch_app : Icons.mouse,
+                  color: MyTheme.hudCyan),
+              title: Text(
+                  actions.isMouseMode()
+                      ? 'Usar toque direto'
+                      : 'Usar mouse (arrastar movimenta o cursor)',
+                  style: const TextStyle(color: Colors.white)),
+              subtitle: Text(
+                  actions.isMouseMode()
+                      ? 'Agora: arrastar movimenta o cursor, toque clica nele'
+                      : 'Agora: o dedo clica e arrasta onde toca',
+                  style: const TextStyle(color: Colors.white54)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.toggleMouseMode();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.mouse, color: Colors.white70),
+              title: const Text('Clique esquerdo',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.clickLeft();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.mouse, color: Colors.white70),
+              title: const Text('Clique direito',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.clickRight();
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.keyboard_arrow_up, color: Colors.white70),
+              title: const Text('Rolar para cima',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.scrollUp();
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.keyboard_arrow_down, color: Colors.white70),
+              title: const Text('Rolar para baixo',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                actions.scrollDown();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showMoreSheet() {
+    final actions = _barActions;
+    final focused = _model.focusedCellId.value;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MyTheme.hudPanel,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                  focused != null ? Icons.grid_view : Icons.fullscreen,
+                  color: Colors.white70),
+              title: Text(
+                  focused != null ? 'Voltar à grade' : 'Tela cheia',
+                  style: const TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                if (focused != null) {
+                  _model.focusedCellId.value = null;
+                } else {
+                  final id = _barClientId;
+                  if (id != null) _model.focusedCellId.value = id;
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.people, color: Colors.white70),
+              title: const Text('Clientes cadastrados',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                DvrClientsSheet.show(context, _model);
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.play_circle_fill, color: Colors.white70),
+              title: const Text('Logar todos',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _logarTodos();
+              },
+            ),
+            if (actions != null)
+              ListTile(
+                leading:
+                    const Icon(Icons.open_in_full, color: Colors.white70),
+                title: const Text('Sessão completa deste cliente',
+                    style: TextStyle(color: Colors.white)),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  actions.openFullSession();
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.stop_circle_outlined,
+                  color: Colors.white70),
+              title: const Text('Desconectar todos',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                MrSessionPool.closeAll();
+                _model.disconnectAll();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.close, color: Colors.white70),
+              title: const Text('Fechar painel e desconectar',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _confirmCloseAndDisconnect();
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -255,6 +579,13 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
       client: slot.client,
       slot: slot,
       model: _model,
+      onActionsReady: (id, actions) {
+        if (actions == null) {
+          _cellActions.remove(id);
+        } else {
+          _cellActions[id] = actions;
+        }
+      },
     );
   }
 
@@ -310,7 +641,7 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
 
   Widget _buildEmptyState() {
     return Container(
-      color: Colors.black,
+      color: MyTheme.hudBg,
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -327,7 +658,7 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
               const Text(
                 'Painel DVR',
                 style: TextStyle(
-                  color: MyTheme.accent,
+                  color: MyTheme.hudCyan,
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
                 ),
@@ -347,13 +678,13 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
               const SizedBox(height: 16),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: MyTheme.accent,
+                  backgroundColor: MyTheme.hudCyan,
                 ),
                 onPressed: () => DvrClientsSheet.show(context, _model),
-                icon: const Icon(Icons.people, color: Colors.black),
+                icon: const Icon(Icons.people, color: MyTheme.hudBg),
                 label: const Text(
                   'Cadastrar clientes',
-                  style: TextStyle(color: Colors.black),
+                  style: TextStyle(color: MyTheme.hudBg),
                 ),
               ),
             ],
