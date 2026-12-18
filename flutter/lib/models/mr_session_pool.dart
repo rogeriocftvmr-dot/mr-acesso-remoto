@@ -4,7 +4,8 @@
 // Pool de sessões irmãs aquecidas. Quando a sessão principal de um
 // cliente recebe a primeira imagem, as sessões dos monitores dele
 // (as mesmas que o quad vai usar) já nascem em segundo plano, em
-// qualidade baixa e sem áudio, herdando a autorização da principal
+// qualidade equilibrada e sem áudio (build 31: qualidade baixa
+// envenenava o QoS global do host), herdando a autorização da principal
 // pelo token de sessão irmã. Abrir o quad vira só ADOTAR sessões que
 // já têm imagem — sem rendezvous, sem punch, sem login, sem esperar
 // o primeiro quadro na frente do técnico.
@@ -71,6 +72,23 @@ class MrWarmSession {
   Timer? _retryTimer;
   Timer? _refreshTimer;
   Timer? _expiryTimer;
+
+  /// Build 31: vigia de stream ao vivo. Sessão adotada (quadrado/
+  /// quadro visível) que fica sem quadro novo é revivida sozinha:
+  /// primeiro quadro completo, depois reassinar a captura do
+  /// monitor. Tela parada de verdade também recebe o quadro
+  /// completo de tempos em tempos — é a prova de que está ao vivo,
+  /// igual câmera de DVR, em vez de imagem congelada silenciosa.
+  Timer? _watchdogTimer;
+  DateTime? _lastFrameAt;
+  DateTime? _lastReviveAt;
+  int _lastFrameCount = 0;
+  void Function()? _frameListener;
+
+  /// Última qualidade mandada ao host (não repetir: cada envio
+  /// vira a "qualidade mais recente" do QoS global do host e
+  /// reinicia a adaptação de bitrate de TODAS as telas).
+  String? _qualitySent;
   Worker? _peerInfoWorker;
   Worker? _displaysWorker;
   String? _connToken;
@@ -91,6 +109,14 @@ class MrWarmSession {
     audioMutedByCell = false;
     _displayRequested = false;
     _refreshRequested = false;
+    _lastFrameAt = null;
+    _lastReviveAt = null;
+    _lastFrameCount = 0;
+    // Irmã nasce em qualidade equilibrada no login (build 31,
+    // src/client.rs); sessão sem token nasce na qualidade salva.
+    _qualitySent = (connToken != null && connToken.isNotEmpty)
+        ? kRemoteImageQualityBalanced
+        : null;
     cellError.value = null;
     wrongPassword = false;
     final ffi = FFI(Uuid().v4obj());
@@ -98,6 +124,15 @@ class MrWarmSession {
     // Sessão de quadrado/pool: transitória. Não grava configuração do
     // cliente (qualidade, áudio, tela) por cima da sessão principal.
     ffi.mrTransient = true;
+    _frameListener = () {
+      if (_closed || _ffi != ffi) return;
+      final count = ffi.imageModel.frameCount;
+      if (count != _lastFrameCount) {
+        _lastFrameCount = count;
+        _lastFrameAt = ffi.imageModel.lastFrameAt ?? DateTime.now();
+      }
+    };
+    ffi.imageModel.addListener(_frameListener!);
     ffi.ffiModel.mrCellMsgBoxHandler = _handleMsgBox;
     ffi.ffiModel.mrFixedDisplay = true;
     ffi.ffiModel.updateEventListener(ffi.sessionId, peerId);
@@ -117,6 +152,11 @@ class MrWarmSession {
         bind.sessionGetConnToken(sessionId: ffi.sessionId),
       );
       _requestDisplay(ffi);
+      // Build 31 (integração): NADA de pedir qualidade baixa aqui.
+      // A irmã já nasce equilibrada com teto de 24 fps no login
+      // (src/client.rs); qualidade baixa envenenava o QoS global
+      // do host e congelava todas as telas. A leveza vem do teto
+      // de fps, do filtro medium e das fronteiras de repintura.
       onFirstImageExtra?.call();
     });
     _peerInfoWorker = ever<bool>(ffi.ffiModel.pi.isSet, (_) {
@@ -127,6 +167,11 @@ class MrWarmSession {
     });
     if (ffi.ffiModel.pi.isSet.value) _onPeerInfo(ffi);
     ffi.start(peerId, connToken: connToken);
+    // Build 31 (integração): irmã nasce equilibrada com teto de
+    // 24 fps (src/client.rs), nunca em qualidade baixa — baixa
+    // envenenava o QoS global do host (ver setQuality). Nenhum
+    // pedido de qualidade aqui: _qualitySent já nasce marcando
+    // a equilibrada para o dedupe não reenviar à toa.
     _armProgressTimer(ffi);
   }
 
@@ -315,6 +360,9 @@ class MrWarmSession {
     _ffi = null;
     _progressTimer?.cancel();
     _refreshTimer?.cancel();
+    final listener = _frameListener;
+    _frameListener = null;
+    if (listener != null) ffi?.imageModel.removeListener(listener);
     _peerInfoWorker?.dispose();
     _peerInfoWorker = null;
     _displaysWorker?.dispose();
@@ -335,13 +383,72 @@ class MrWarmSession {
   void _adopt() {
     _adopters++;
     _expiryTimer?.cancel();
+    _startWatchdog();
+    // Adotar sessão aquecida com imagem velha: quadro completo já,
+    // sem esperar o vigia. Abrir o quad não pode mostrar foto
+    // antiga como se fosse ao vivo.
+    if (status.value == DvrCellStatus.connected) {
+      final last = _lastFrameAt ?? firstImageAt;
+      if (last == null ||
+          DateTime.now().difference(last) >
+              const Duration(milliseconds: 1500)) {
+        revive();
+      }
+    }
+  }
+
+  void _startWatchdog() {
+    _watchdogTimer?.cancel();
+    _watchdogTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_closed || _adopters == 0) return;
+      if (status.value != DvrCellStatus.connected) return;
+      final last = _lastFrameAt ?? firstImageAt;
+      if (last == null) return;
+      final age = DateTime.now().difference(last);
+      if (age < const Duration(seconds: 3)) return;
+      final sinceRevive = _lastReviveAt == null
+          ? const Duration(days: 1)
+          : DateTime.now().difference(_lastReviveAt!);
+      if (sinceRevive < const Duration(milliseconds: 2500)) return;
+      // Sem quadro há 8 s mesmo depois do quadro completo: o
+      // problema não é tela parada, é assinatura/fluxo travado.
+      revive(hard: age >= const Duration(seconds: 8));
+    });
+  }
+
+  /// Build 31: destrava o stream sem reconectar.
+  ///
+  /// 1. `nextRgba` limpa a marca "buffer válido não buscado" do
+  ///    núcleo — com ela presa, todo quadro novo era descartado e
+  ///    a tela congelava na última imagem.
+  /// 2. Quadro completo (refresh) força keyframe do monitor.
+  /// 3. No modo forte, reassina a captura do mesmo monitor
+  ///    (switch + capture no núcleo, refresh no host), para o
+  ///    caso de a assinatura ter caído na troca de monitor/foco.
+  void revive({bool hard = false}) {
+    final ffi = _ffi;
+    if (ffi == null || _closed) return;
+    if (status.value != DvrCellStatus.connected) return;
+    _lastReviveAt = DateTime.now();
+    debugPrint(
+        'MR pool: revivendo stream $peerId monitor ${displayIndex + 1} hard=$hard');
+    ffi.imageModel.releaseNextFrame(currentDisplay);
+    if (hard) {
+      bind.sessionSwitchDisplay(
+        isDesktop: _isDesktop,
+        sessionId: ffi.sessionId,
+        value: Int32List.fromList([currentDisplay]),
+      );
+    }
+    requestRefresh();
   }
 
   void _release() {
     if (_adopters > 0) _adopters--;
+    if (_adopters == 0) _watchdogTimer?.cancel();
     if (_adopters == 0 && !_closed) {
-      // De volta ao pool: qualidade baixa e sem áudio enquanto espera
-      // (a célula em tela cheia tinha subido os dois).
+      // De volta ao pool: sem áudio enquanto espera (a qualidade
+      // NÃO baixa — build 31, ver abaixo).
       // Build 30: se a barra de funções trocou o monitor, volta
       // para o monitor desta sessão antes de esperar no pool.
       if (currentDisplay != displayIndex) {
@@ -349,10 +456,11 @@ class MrWarmSession {
       }
       final ffi = _ffi;
       if (ffi != null && status.value == DvrCellStatus.connected) {
-        bind.sessionSetImageQuality(
-          sessionId: ffi.sessionId,
-          value: kRemoteImageQualityLow,
-        );
+        // Build 31: NÃO baixar para qualidade baixa ao devolver.
+        // O QoS de vídeo do host é global e segue a qualidade mais
+        // recente de qualquer conexão: a irmã devolvida em "baixa"
+        // derrubava o bitrate da sessão principal e de todas as
+        // telas (imagem parada). Só o áudio cala no pool.
         muteAudio();
       }
       _armExpiry(MrSessionPool.ttl);
@@ -407,7 +515,23 @@ class MrWarmSession {
   void setQuality(String quality) {
     final ffi = _ffi;
     if (ffi == null) return;
-    bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: quality);
+    // Build 31: irmã nunca pede qualidade baixa. O QoS do host é
+    // um só para todas as conexões/monitores e vale a qualidade
+    // mais recente: cada quadrado fora de foco pedindo "baixa"
+    // (depois do quadrado em foco pedir "equilibrada") derrubava
+    // o bitrate de tudo e a tela virava foto. Quem adapta o
+    // bitrate à rede é o ABR do host, não o quadrado vizinho.
+    // Sessão sem token (primeira do cliente na grade DVR) mantém
+    // a política dela.
+    var effective = quality;
+    if (effective == kRemoteImageQualityLow &&
+        _connToken != null &&
+        _connToken!.isNotEmpty) {
+      effective = kRemoteImageQualityBalanced;
+    }
+    if (_qualitySent == effective) return;
+    _qualitySent = effective;
+    bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: effective);
   }
 
   void muteAudio() {
@@ -449,6 +573,7 @@ class MrWarmSession {
     _closed = true;
     _expiryTimer?.cancel();
     _retryTimer?.cancel();
+    _watchdogTimer?.cancel();
     _stopFfi();
     status.value = DvrCellStatus.idle;
     debugPrint('MR pool: sessão fechada $peerId monitor ${displayIndex + 1}');
