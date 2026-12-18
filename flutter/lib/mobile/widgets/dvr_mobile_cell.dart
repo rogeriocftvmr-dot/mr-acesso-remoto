@@ -825,7 +825,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   Widget _buildConnectingOverlay() {
     return Container(
-      color: MyTheme.hudPanel54,
+      color: MyTheme.hudPanel.withOpacity(0.54),
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
