@@ -98,6 +98,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _showGestureHelp = false;
   String _value = '';
   Orientation? _currentOrientation;
+  // Build 31: última área medida entregue ao canvas; evita agendar
+  // post-frame a cada rebuild quando nada mudou de tamanho.
+  Size? _lastViewportSize;
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
 
@@ -596,7 +599,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               initialEntries: [
                 OverlayEntry(builder: (context) {
                   return Container(
-                    color: kColorCanvas,
+                    // Build 31: fundo HUD também fora da área segura.
+                    color: MyTheme.hudBg,
                     child: isWebDesktop
                         ? getBodyForDesktopWithListener()
                         : SafeArea(
@@ -618,13 +622,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               // e a tela nascia deslocada no preto.
                               return LayoutBuilder(
                                 builder: (ctx, constraints) {
-                                  WidgetsBinding.instance
-                                      .addPostFrameCallback((_) {
-                                    if (mounted) {
-                                      gFFI.canvasModel.setMobileViewportSize(
-                                          constraints.biggest);
-                                    }
-                                  });
+                                  final viewport = constraints.biggest;
+                                  if (_lastViewportSize != viewport) {
+                                    _lastViewportSize = viewport;
+                                    WidgetsBinding.instance
+                                        .addPostFrameCallback((_) {
+                                      if (mounted) {
+                                        gFFI.canvasModel
+                                            .setMobileViewportSize(viewport);
+                                      }
+                                    });
+                                  }
                                   return Container(
                                     color: MyTheme.hudBg,
                                     child: inputModel.isPhysicalMouse.value
@@ -844,19 +852,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           height: h,
           child: IgnorePointer(
             child: Container(
+              // Build 31: SÓ a borda. A sombra ciano/violeta com
+              // blur era desenhada POR CIMA da imagem (a moldura
+              // vem depois dela na pilha): véu azulado sobre a tela
+              // inteira, fosca parecendo seleção — e blur de tela
+              // cheia recomposto a cada quadro novo (pesado).
               decoration: BoxDecoration(
                 border: Border.all(color: MyTheme.hudCyan, width: 1.5),
                 borderRadius: BorderRadius.circular(6),
-                boxShadow: [
-                  BoxShadow(
-                    color: MyTheme.hudCyan.withOpacity(0.25),
-                    blurRadius: 18,
-                  ),
-                  const BoxShadow(
-                    color: Color(0x668B5CF6),
-                    blurRadius: 28,
-                  ),
-                ],
               ),
             ),
           ),
@@ -875,14 +878,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             // a tela remota não cobre.
             const Positioned.fill(
               child: IgnorePointer(
-                child: Center(
-                  child: Opacity(
-                    opacity: 0.14,
+                // Build 31: alfa na própria imagem + fronteira de
+                // repintura: a águia parada não entra na repintura
+                // de cada quadro da imagem remota (Opacity forçava
+                // camada extra composta por quadro).
+                child: RepaintBoundary(
+                  child: Center(
                     child: Image(
                       image: AssetImage('assets/icon.png'),
                       width: 180,
                       height: 180,
                       fit: BoxFit.contain,
+                      color: Color.fromRGBO(255, 255, 255, 0.14),
+                      colorBlendMode: BlendMode.modulate,
                     ),
                   ),
                 ),
@@ -1398,18 +1406,24 @@ class ImagePaint extends StatelessWidget {
       }
     }
     final adjust = c.getAdjustY();
-    return CustomPaint(
-      painter: _MrRemoteImagePainter(
-          image: m.image, x: c.x / s, y: (c.y + adjust) / s, scale: s),
+    // Build 31: fronteira própria — quadro novo não repinta barra,
+    // moldura nem águia, e o relógio/barra não repintam a imagem.
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _MrRemoteImagePainter(
+            image: m.image, x: c.x / s, y: (c.y + adjust) / s, scale: s),
+        willChange: true,
+      ),
     );
   }
 }
 
 /// Build 29 (visual): mesmo desenho do ImagePainter original
-/// (canvas escalado, imagem em x/y), com duas correções de
-/// nitidez/precisão: FilterQuality.high na redução (1920 -> largura
-/// do celular borrava com medium) e sem truncar a posição para
+/// (canvas escalado, imagem em x/y), sem truncar a posição para
 /// inteiro (o toInt deslocava a imagem até 1 px do ponto do toque).
+/// Build 31: ao reduzir, FilterQuality.medium (mipmaps) — nítido e
+/// leve; high (bicúbico) a cada quadro era pesado e amaciava a
+/// imagem (fosca). Ampliar continua high.
 class _MrRemoteImagePainter extends CustomPainter {
   final ui.Image? image;
   final double x;
@@ -1431,7 +1445,9 @@ class _MrRemoteImagePainter extends CustomPainter {
     canvas.drawImage(
       img,
       Offset(x, y),
-      Paint()..filterQuality = FilterQuality.high,
+      Paint()
+        ..filterQuality =
+            scale < 1 ? FilterQuality.medium : FilterQuality.high,
     );
   }
 
@@ -1525,11 +1541,14 @@ class _MrFallbackCursorPainter extends CustomPainter {
       ..lineTo(tip.dx + w * 0.60, tip.dy + h * 0.64)
       ..lineTo(tip.dx + w, tip.dy + h * 0.64)
       ..close();
+    // Build 31: halo sem blur (custo por movimento do cursor).
     canvas.drawPath(
       path,
       Paint()
-        ..color = MyTheme.hudCyan.withOpacity(0.45)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4
+        ..strokeJoin = StrokeJoin.round
+        ..color = MyTheme.hudCyan.withOpacity(0.35),
     );
     canvas.drawPath(path, Paint()..color = Colors.white);
     canvas.drawPath(
