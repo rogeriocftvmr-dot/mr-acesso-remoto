@@ -221,12 +221,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     }
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_firstImageAt != null && mounted) {
-        _sessionTime.value =
+        final text =
             _formatDuration(DateTime.now().difference(_firstImageAt!));
+        if (text != _sessionTime.value) _sessionTime.value = text;
       }
     });
-    // Som e qualidade seguem o quadro em tela cheia: na grade todos
-    // calam e ficam em qualidade baixa; em tela cheia, só aquele fala.
+    // Som segue o quadro em tela cheia: na grade todos calam;
+    // em tela cheia, só aquele fala (build 31: sem qualidade baixa).
     _focusedWorker = ever<String?>(_model.focusedCellId, (id) {
       final entry = _entry;
       final ffi = _ffi;
@@ -235,11 +236,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
         ffi.inputModel.enterOrLeave(true);
         entry.unmuteAudio();
         entry.setQuality(kRemoteImageQualityBalanced);
-        // Build 30: tela cheia não nasce preta.
-        entry.requestRefresh();
+        // Build 31: tela cheia não nasce preta nem congelada.
+        entry.revive();
       } else {
         entry.muteAudio();
-        entry.setQuality(kRemoteImageQualityLow);
+        // Build 31: fora de foco não pede qualidade baixa (QoS
+        // global do host — ver mr_session_pool.setQuality).
         if (_keyboardOpen) _closeKeyboard();
       }
     });
@@ -314,11 +316,15 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   void _applyCellPolicy() {
     final entry = _entry;
     if (entry == null) return;
-    // Na grade: qualidade baixa e áudio desligado. Em tela cheia o
-    // _focusedWorker sobe a qualidade e libera o som só deste quadro.
-    entry.setQuality(
-        _focused ? kRemoteImageQualityBalanced : kRemoteImageQualityLow);
-    if (!_focused) entry.muteAudio();
+    // Build 31: só o foco pede qualidade; na grade só cala o
+    // áudio. Qualidade baixa de quadro vizinho envenenava o QoS
+    // global do host e congelava as telas (ver pool).
+    if (_focused) {
+      entry.setQuality(kRemoteImageQualityBalanced);
+      entry.revive();
+    } else {
+      entry.muteAudio();
+    }
   }
 
   String _formatDuration(Duration d) {
@@ -338,26 +344,53 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   // ------------------------------------------------------------------
 
   /// Retângulo onde a imagem remota aparece dentro do quadro (contain).
-  Rect? _fitRect(Size box, ui.Image image) {
-    if (box.isEmpty || image.width == 0 || image.height == 0) return null;
-    final scale = math.max(box.width / image.width, box.height / image.height); // build 27: preenche o quadrado (cover)
-    final w = image.width * scale;
-    final h = image.height * scale;
+  Rect? _fitRect(Size box, ui.Image image) =>
+      _fitRectSize(box, Size(image.width.toDouble(), image.height.toDouble()));
+
+  Rect? _fitRectSize(Size box, Size remote) {
+    if (box.isEmpty || remote.width == 0 || remote.height == 0) return null;
+    final scale = math.max(box.width / remote.width, box.height / remote.height); // build 27: preenche o quadrado (cover)
+    final w = remote.width * scale;
+    final h = remote.height * scale;
     return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
+  }
+
+  /// Build 31: geometria da tela do cliente mesmo sem imagem
+  /// (preto/congelado não mata o toque).
+  Size? _remoteSize() {
+    final ffi = _ffi;
+    if (ffi == null) return null;
+    final image = ffi.imageModel.image;
+    if (image != null) {
+      return Size(image.width.toDouble(), image.height.toDouble());
+    }
+    final rect = ffi.ffiModel.rect;
+    if (rect != null && rect.width > 0 && rect.height > 0) {
+      return Size(rect.width, rect.height);
+    }
+    final displays = ffi.ffiModel.pi.displays;
+    final current = ffi.ffiModel.pi.currentDisplay;
+    if (current >= 0 && current < displays.length) {
+      final d = displays[current];
+      if (d.width > 0 && d.height > 0) {
+        return Size(d.width.toDouble(), d.height.toDouble());
+      }
+    }
+    return null;
   }
 
   /// Converte o toque no quadro para a coordenada da tela do cliente.
   Offset? _toRemote(Offset local) {
     final ffi = _ffi;
-    final image = ffi?.imageModel.image;
-    if (ffi == null || image == null) return null;
-    final fit = _fitRect(_bodySize, image);
+    final remote = _remoteSize();
+    if (ffi == null || remote == null) return null;
+    final fit = _fitRectSize(_bodySize, remote);
     if (fit == null) return null;
     final rect = ffi.ffiModel.rect;
     final originX = rect?.left ?? 0;
     final originY = rect?.top ?? 0;
-    final remoteW = rect?.width ?? image.width.toDouble();
-    final remoteH = rect?.height ?? image.height.toDouble();
+    final remoteW = rect?.width ?? remote.width;
+    final remoteH = rect?.height ?? remote.height;
     final x = originX + (local.dx - fit.left) / fit.width * remoteW;
     final y = originY + (local.dy - fit.top) / fit.height * remoteH;
     return Offset(
@@ -378,15 +411,15 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// (trackpad, leve aceleração), sem apertar botão.
   void _moveCursorBy(Offset deltaLocal) {
     final ffi = _ffi;
-    final image = ffi?.imageModel.image;
-    if (ffi == null || image == null) return;
-    final fit = _fitRect(_bodySize, image);
+    final remote = _remoteSize();
+    if (ffi == null || remote == null) return;
+    final fit = _fitRectSize(_bodySize, remote);
     if (fit == null || fit.isEmpty) return;
     final rect = ffi.ffiModel.rect;
     final originX = rect?.left ?? 0;
     final originY = rect?.top ?? 0;
-    final remoteW = rect?.width ?? image.width.toDouble();
-    final remoteH = rect?.height ?? image.height.toDouble();
+    final remoteW = rect?.width ?? remote.width;
+    final remoteH = rect?.height ?? remote.height;
     final current = _cursorRemotePos.value ??
         (ffi.cursorModel.offset.dx < -9000
             ? Offset(originX + remoteW / 2, originY + remoteH / 2)
@@ -679,7 +712,8 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   Widget _buildMiniBar(bool focused) {
     return Container(
-      color: MyTheme.hudPanel.withOpacity(0.88),
+      // Build 31: barra sólida (sem translucidez sobre a imagem).
+      color: MyTheme.hudPanel,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
         children: [
@@ -783,9 +817,22 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
                     localRemotePos: _cursorRemotePos,
                   ),
                 ),
-              if (_status.value == DvrCellStatus.connecting ||
-                  _ffi?.imageModel.image == null)
-                _buildConnectingOverlay(),
+              // Build 31 (integração): aviso de conexão SÓ sem
+              // imagem (visual: sem véu azulado sobre imagem viva —
+              // antes o Obx do status não reconstruía quando o
+              // quadro chegava e o hudPanel a 54% ficava por cima,
+              // fosco parecendo seleção) e nunca bloqueando o
+              // toque (stream: IgnorePointer dentro do
+              // AnimatedBuilder que escuta a chegada da imagem).
+              if (_ffi == null)
+                IgnorePointer(child: _buildConnectingOverlay())
+              else
+                AnimatedBuilder(
+                  animation: _ffi!.imageModel,
+                  builder: (context, _) => _ffi!.imageModel.image == null
+                      ? IgnorePointer(child: _buildConnectingOverlay())
+                      : const SizedBox.shrink(),
+                ),
               if (focused && _keyboardOpen) _buildHiddenKeyboardField(),
             ],
           );
@@ -797,11 +844,15 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   Widget _buildImage(bool focused) {
     final ffi = _ffi;
     if (ffi == null) return Container(color: MyTheme.hudPanel);
-    final image = AnimatedBuilder(
-      animation: ffi.imageModel,
-      builder: (context, _) => CustomPaint(
-        painter: _DvrImagePainter(image: ffi.imageModel.image),
-        size: Size.infinite,
+    // Build 31: fronteira de repintura própria (imagem x barra).
+    final image = RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: ffi.imageModel,
+        builder: (context, _) => CustomPaint(
+          painter: _DvrImagePainter(image: ffi.imageModel.image),
+          size: Size.infinite,
+          willChange: true,
+        ),
       ),
     );
     if (focused) {
@@ -816,16 +867,19 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       );
     }
     // Na grade: tocar abre em tela cheia, não clica no cliente.
-    return GestureDetector(
+    // Build 31: Listener bruto — abre no encostar, sem esperar o
+    // reconhecedor de toque disputar com as camadas por cima.
+    return Listener(
       behavior: HitTestBehavior.opaque,
-      onTap: () => _model.focusedCellId.value = _client.id,
+      onPointerDown: (_) => _model.focusedCellId.value = _client.id,
       child: image,
     );
   }
 
   Widget _buildConnectingOverlay() {
+    // Só sem imagem (ver _buildBody): fundo HUD sólido, sem véu.
     return Container(
-      color: MyTheme.hudPanel.withOpacity(0.54),
+      color: MyTheme.hudPanel,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -839,10 +893,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
               ),
             ),
             const SizedBox(height: 10),
-            Text(
-              _waitText.value ?? 'Conectando a ${_client.name}…',
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              textAlign: TextAlign.center,
+            // Obx próprio: o texto muda sem reconstruir a célula.
+            Obx(
+              () => Text(
+                _waitText.value ?? 'Conectando a ${_client.name}…',
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+                textAlign: TextAlign.center,
+              ),
             ),
           ],
         ),
@@ -878,14 +935,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
         fit: StackFit.expand,
         children: [
           const Center(
-            child: Opacity(
-              opacity: 0.15,
-              child: Image(
-                image: AssetImage('assets/icon.png'),
-                width: 96,
-                height: 96,
-                fit: BoxFit.contain,
-              ),
+            child: Image(
+              image: AssetImage('assets/icon.png'),
+              width: 96,
+              height: 96,
+              fit: BoxFit.contain,
+              color: Color.fromRGBO(255, 255, 255, 0.15),
+              colorBlendMode: BlendMode.modulate,
             ),
           ),
           Center(
@@ -952,7 +1008,11 @@ class _DvrImagePainter extends CustomPainter {
       img,
       src,
       dst,
-      Paint()..filterQuality = FilterQuality.high,
+      // Build 31: medium (mipmaps) ao reduzir = nítido e leve;
+      // high (bicúbico por quadro) só ao ampliar.
+      Paint()
+        ..filterQuality =
+            scale < 1 ? FilterQuality.medium : FilterQuality.high,
     );
   }
 
