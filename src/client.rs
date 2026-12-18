@@ -2977,7 +2977,7 @@ pub struct LoginConfigHandler {
     pub direct: Option<bool>,
     // MR Acesso Remoto (build 28): sessão irmã transitória. Não grava
     // configuração do cliente (qualidade/áudio/relay) por cima da
-    // principal e nasce em qualidade baixa, sem áudio, pela rota que
+    // principal e nasce em qualidade equilibrada, sem áudio, pela rota que
     // a principal já provou.
     pub mr_sibling: bool,
     pub mr_route_direct: Option<bool>,
@@ -3534,13 +3534,24 @@ impl LoginConfigHandler {
             }
         }
         if self.mr_sibling {
-            // MR Acesso Remoto (build 28): primeiro quadro rápido.
-            // A irmã nasce em qualidade baixa e sem áudio; o quadrado
-            // em foco sobe a qualidade e libera o som depois. Antes
-            // ela nascia na qualidade salva da principal (quadro
-            // grande no relay) e só baixava depois da primeira imagem.
+            // MR Acesso Remoto (build 31): a irmã nasce em
+            // qualidade EQUILIBRADA, sem áudio e com teto de fps.
+            //
+            // Antes nascia em qualidade baixa "para o primeiro
+            // quadro ser rápido" — mas o QoS de vídeo do host é
+            // global (um só para todas as conexões e monitores) e
+            // segue a qualidade mais recente de qualquer conexão.
+            // As irmãs pré-aquecidas pedindo "baixa" derrubavam o
+            // bitrate da principal e de todas as telas do quad:
+            // imagem parada, não ao vivo (teste 18/12). Quem
+            // adapta o bitrate à rede é o ABR do host a partir da
+            // equilibrada; o teto de fps limita a demanda de
+            // decodificação no celular com 3-4 telas abertas sem
+            // virar foto (24 fps é tempo real para técnico).
             let mut msg = OptionMessage::new();
-            msg.image_quality = ImageQuality::Low.into();
+            msg.image_quality = ImageQuality::Balanced.into();
+            msg.custom_fps = 24;
+            *self.custom_fps.lock().unwrap() = Some(24);
             msg.disable_audio = BoolOption::Yes.into();
             msg.supported_decoding = MessageField::some(self.get_supported_decoding());
             return Some(msg);
@@ -3732,6 +3743,15 @@ impl LoginConfigHandler {
     ///
     /// * `value` - The image quality.
     pub fn save_image_quality(&mut self, value: String) -> Option<Message> {
+        // MR Acesso Remoto (build 31): irmã nunca pede qualidade
+        // baixa ao host (QoS global — ver get_option_message).
+        // Quadrado fora de foco pedindo "baixa" depois do foco
+        // pedir "equilibrada" congelava todas as telas.
+        let value = if self.mr_sibling && value == "low" {
+            "balanced".to_owned()
+        } else {
+            value
+        };
         let mut res = None;
         if let Some(q) = self.get_image_quality_enum(&value, false) {
             let mut misc = Misc::new();
