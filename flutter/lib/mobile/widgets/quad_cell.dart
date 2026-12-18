@@ -260,8 +260,9 @@ class _QuadCellState extends State<QuadCell> {
     );
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_firstImageAt != null && mounted) {
-        _sessionTime.value =
+        final text =
             _formatDuration(DateTime.now().difference(_firstImageAt!));
+        if (text != _sessionTime.value) _sessionTime.value = text;
       }
     });
     _focusedWorker = ever<int?>(_model.focusedIndex, (index) {
@@ -271,13 +272,17 @@ class _QuadCellState extends State<QuadCell> {
         ffi.inputModel.enterOrLeave(true);
         entry.unmuteAudio();
         entry.setQuality(kRemoteImageQualityBalanced);
-        // Build 30: tela cheia não nasce preta — pede o quadro
-        // completo ao abrir (a troca de qualidade sozinha esperava
-        // o próximo movimento na tela do cliente).
-        entry.requestRefresh();
+        // Build 31: tela cheia não nasce preta nem congelada —
+        // destrava o buffer de quadros e pede o quadro completo
+        // ao abrir (refresh sozinho não passava com o buffer
+        // marcado como não buscado).
+        entry.revive();
       } else {
         entry.muteAudio();
-        entry.setQuality(kRemoteImageQualityLow);
+        // Build 31: fora de foco NÃO pede qualidade baixa. O QoS
+        // do host é global e segue o pedido mais recente: os
+        // quadrados vizinhos derrubavam o bitrate da tela cheia
+        // e de tudo (imagem parada). Ver mr_session_pool.
         if (_keyboardOpen) _closeKeyboard();
       }
     });
@@ -322,9 +327,15 @@ class _QuadCellState extends State<QuadCell> {
   void _applyCellPolicy() {
     final entry = _entry;
     if (entry == null) return;
-    entry.setQuality(
-        _focused ? kRemoteImageQualityBalanced : kRemoteImageQualityLow);
-    if (!_focused) entry.muteAudio();
+    // Build 31: só o foco pede qualidade; fora de foco só cala o
+    // áudio (qualidade baixa de quadrado vizinho envenenava o
+    // QoS global do host — ver mr_session_pool.setQuality).
+    if (_focused) {
+      entry.setQuality(kRemoteImageQualityBalanced);
+      entry.revive();
+    } else {
+      entry.muteAudio();
+    }
   }
 
   /// "Tentar de novo": fecha a sessão morta de verdade e remonta o
@@ -350,28 +361,56 @@ class _QuadCellState extends State<QuadCell> {
   // Toque
   // ------------------------------------------------------------------
 
-  Rect? _fitRect(Size box, ui.Image image) {
-    if (box.isEmpty || image.width == 0 || image.height == 0) return null;
+  Rect? _fitRect(Size box, ui.Image image) =>
+      _fitRectSize(box, Size(image.width.toDouble(), image.height.toDouble()));
+
+  Rect? _fitRectSize(Size box, Size remote) {
+    if (box.isEmpty || remote.width == 0 || remote.height == 0) return null;
     // Build 29: contain justo (math.min), igual no desenho e no
     // toque — ver _QuadImagePainter. Cover (build 27) preenchia,
     // mas cortava barra de título e barra de tarefas do cliente.
-    final scale = math.min(box.width / image.width, box.height / image.height);
-    final w = image.width * scale;
-    final h = image.height * scale;
+    final scale = math.min(box.width / remote.width, box.height / remote.height);
+    final w = remote.width * scale;
+    final h = remote.height * scale;
     return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
+  }
+
+  /// Tamanho da tela do cliente mesmo sem imagem decodificada
+  /// (build 31): tela cheia preta/congelada não pode matar o
+  /// toque — a geometria vem do peer info, não do quadro.
+  Size? _remoteSize() {
+    final ffi = _ffi;
+    if (ffi == null) return null;
+    final image = ffi.imageModel.image;
+    if (image != null) {
+      return Size(image.width.toDouble(), image.height.toDouble());
+    }
+    final rect = ffi.ffiModel.rect;
+    if (rect != null && rect.width > 0 && rect.height > 0) {
+      return Size(rect.width, rect.height);
+    }
+    final displays = ffi.ffiModel.pi.displays;
+    final current = ffi.ffiModel.pi.currentDisplay;
+    if (current >= 0 && current < displays.length) {
+      final d = displays[current];
+      if (d.width > 0 && d.height > 0) {
+        return Size(d.width.toDouble(), d.height.toDouble());
+      }
+    }
+    return null;
   }
 
   Offset? _toRemote(Offset local) {
     final ffi = _ffi;
-    final image = ffi?.imageModel.image;
-    if (ffi == null || image == null) return null;
-    final fit = _fitRect(_bodySize, image);
+    final remote = _remoteSize();
+    if (ffi == null || remote == null) return null;
+    final fit = _fitRectSize(_bodySize, remote);
     if (fit == null) return null;
     final rect = ffi.ffiModel.rect;
     final originX = rect?.left ?? 0;
     final originY = rect?.top ?? 0;
-    final remoteW = rect?.width ?? image.width.toDouble();
-    final remoteH = rect?.height ?? image.height.toDouble();
+    final remoteW = rect?.width ?? remote.width;
+    final remoteH = rect?.height ?? remote.height;
     final x = originX + (local.dx - fit.left) / fit.width * remoteW;
     final y = originY + (local.dy - fit.top) / fit.height * remoteH;
     return Offset(
@@ -393,15 +432,15 @@ class _QuadCellState extends State<QuadCell> {
   /// precisar de vários arrastos. Não aperta botão nenhum.
   void _moveCursorBy(Offset deltaLocal) {
     final ffi = _ffi;
-    final image = ffi?.imageModel.image;
-    if (ffi == null || image == null) return;
-    final fit = _fitRect(_bodySize, image);
+    final remote = _remoteSize();
+    if (ffi == null || remote == null) return;
+    final fit = _fitRectSize(_bodySize, remote);
     if (fit == null || fit.isEmpty) return;
     final rect = ffi.ffiModel.rect;
     final originX = rect?.left ?? 0;
     final originY = rect?.top ?? 0;
-    final remoteW = rect?.width ?? image.width.toDouble();
-    final remoteH = rect?.height ?? image.height.toDouble();
+    final remoteW = rect?.width ?? remote.width;
+    final remoteH = rect?.height ?? remote.height;
     final current = _cursorRemotePos.value ??
         (ffi.cursorModel.offset.dx < -9000
             ? Offset(originX + remoteW / 2, originY + remoteH / 2)
@@ -427,9 +466,52 @@ class _QuadCellState extends State<QuadCell> {
   }
 
   /// No quad: um toque seleciona e move o mouse; dois toques abrem.
-  void _onQuadTapDown(TapDownDetails details) {
+  ///
+  /// Build 31: toque bruto (Listener), sem GestureDetector. O
+  /// reconhecedor de dois toques competia com o toque simples e
+  /// com as camadas por cima do quadrado (véu de conexão, barra):
+  /// apertar não movimentava nem abria. Aqui o dedo encostou,
+  /// selecionou e moveu; arrastar movimenta; segundo toque rápido
+  /// abre grande na hora.
+  DateTime? _gridLastTapUpAt;
+  Offset? _gridDownPos;
+  DateTime? _gridDownAt;
+  int? _gridPointer;
+
+  void _onGridPointerDown(PointerDownEvent event) {
     _model.selectedIndex.value = widget.index;
-    _moveTo(details.localPosition);
+    _gridPointer = event.pointer;
+    _gridDownPos = event.localPosition;
+    _gridDownAt = DateTime.now();
+    _moveTo(event.localPosition);
+    final last = _gridLastTapUpAt;
+    if (last != null &&
+        DateTime.now().difference(last) <
+            const Duration(milliseconds: 400)) {
+      _gridLastTapUpAt = null;
+      _model.focusedIndex.value = widget.index;
+    }
+  }
+
+  void _onGridPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _gridPointer) return;
+    _moveTo(event.localPosition);
+  }
+
+  void _onGridPointerUp(PointerEvent event) {
+    if (event.pointer != _gridPointer) return;
+    _gridPointer = null;
+    final down = _gridDownPos;
+    final at = _gridDownAt;
+    _gridDownPos = null;
+    _gridDownAt = null;
+    if (down == null || at == null) return;
+    final quick =
+        DateTime.now().difference(at) < const Duration(milliseconds: 400);
+    final still = (event.localPosition - down).distance < 24;
+    if (quick && still && _model.focusedIndex.value != widget.index) {
+      _gridLastTapUpAt = DateTime.now();
+    }
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -712,7 +794,9 @@ class _QuadCellState extends State<QuadCell> {
 
   Widget _buildMiniBar(bool focused) {
     return Container(
-      color: MyTheme.hudPanel.withOpacity(0.88),
+      // Build 31: barra sólida (sem translucidez sobre a imagem:
+      // véu na faixa de cima e mistura alfa a cada quadro).
+      color: MyTheme.hudPanel,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
         children: [
@@ -819,10 +903,22 @@ class _QuadCellState extends State<QuadCell> {
                     localRemotePos: _cursorRemotePos,
                   ),
                 ),
-              if (_status.value == DvrCellStatus.connecting ||
-                  _status.value == DvrCellStatus.idle ||
-                  _ffi?.imageModel.image == null)
-                _buildConnectingOverlay(),
+              // Build 31 (integração): aviso de conexão SÓ sem
+              // imagem (visual: sem véu sobre imagem viva — antes o
+              // Obx do status não reconstruía quando o quadro
+              // chegava pelo ChangeNotifier e o véu fosco ficava
+              // por cima, parecendo seleção) e nunca bloqueando o
+              // toque (stream: IgnorePointer dentro do
+              // AnimatedBuilder que escuta a chegada da imagem).
+              if (_ffi == null)
+                IgnorePointer(child: _buildConnectingOverlay())
+              else
+                AnimatedBuilder(
+                  animation: _ffi!.imageModel,
+                  builder: (context, _) => _ffi!.imageModel.image == null
+                      ? IgnorePointer(child: _buildConnectingOverlay())
+                      : const SizedBox.shrink(),
+                ),
               // Build 28: progresso/erro da transferência dentro do
               // próprio quadrado, sem diálogo por cima do quad.
               Positioned(
@@ -842,11 +938,16 @@ class _QuadCellState extends State<QuadCell> {
   Widget _buildImage(bool focused) {
     final ffi = _ffi;
     if (ffi == null) return Container(color: MyTheme.hudPanel);
-    final image = AnimatedBuilder(
-      animation: ffi.imageModel,
-      builder: (context, _) => CustomPaint(
-        painter: _QuadImagePainter(image: ffi.imageModel.image),
-        size: Size.infinite,
+    // Build 31: fronteira de repintura própria — o quadro novo da
+    // imagem não repinta mini-barra/relógio/status, e vice-versa.
+    final image = RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: ffi.imageModel,
+        builder: (context, _) => CustomPaint(
+          painter: _QuadImagePainter(image: ffi.imageModel.image),
+          size: Size.infinite,
+          willChange: true,
+        ),
       ),
     );
     if (focused) {
@@ -861,17 +962,22 @@ class _QuadCellState extends State<QuadCell> {
     }
     // No quad: um toque seleciona e move o mouse do cliente; dois
     // toques abrem em tela cheia. Não clica no cliente daqui.
-    return GestureDetector(
+    // Build 31: Listener bruto (ver _onGridPointerDown).
+    return Listener(
       behavior: HitTestBehavior.opaque,
-      onTapDown: _onQuadTapDown,
-      onDoubleTap: () => _model.focusedIndex.value = widget.index,
+      onPointerDown: _onGridPointerDown,
+      onPointerMove: _onGridPointerMove,
+      onPointerUp: _onGridPointerUp,
+      onPointerCancel: _onGridPointerUp,
       child: image,
     );
   }
 
   Widget _buildConnectingOverlay() {
+    // Só aparece sem imagem (ver _buildBody): fundo HUD sólido,
+    // nenhum véu translúcido sobre imagem viva.
     return Container(
-      color: Colors.black54,
+      color: MyTheme.hudPanel,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -885,10 +991,13 @@ class _QuadCellState extends State<QuadCell> {
               ),
             ),
             const SizedBox(height: 10),
-            Text(
-              _waitText.value ?? 'Conectando a ${_spec.label}…',
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              textAlign: TextAlign.center,
+            // Obx próprio: o texto muda sem reconstruir a célula.
+            Obx(
+              () => Text(
+                _waitText.value ?? 'Conectando a ${_spec.label}…',
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+                textAlign: TextAlign.center,
+              ),
             ),
           ],
         ),
@@ -924,14 +1033,14 @@ class _QuadCellState extends State<QuadCell> {
         fit: StackFit.expand,
         children: [
           const Center(
-            child: Opacity(
-              opacity: 0.15,
-              child: Image(
-                image: AssetImage('assets/icon.png'),
-                width: 96,
-                height: 96,
-                fit: BoxFit.contain,
-              ),
+            child: Image(
+              image: AssetImage('assets/icon.png'),
+              width: 96,
+              height: 96,
+              fit: BoxFit.contain,
+              // Alfa na própria imagem, sem camada de Opacity.
+              color: Color.fromRGBO(255, 255, 255, 0.15),
+              colorBlendMode: BlendMode.modulate,
             ),
           ),
           Center(
@@ -1006,8 +1115,13 @@ class _QuadImagePainter extends CustomPainter {
       img,
       src,
       dst,
-      // high: reduzir 1920 para ~360 px com medium borra texto.
-      Paint()..filterQuality = FilterQuality.high,
+      // Build 31: reduzir (1920 -> quadrado) com medium (mipmaps)
+      // é nítido e muito mais leve que high (bicúbico a cada quadro,
+      // em 4 quadrados ao mesmo tempo = pesado e fosco). Ampliar
+      // mantém high.
+      Paint()
+        ..filterQuality =
+            scale < 1 ? FilterQuality.medium : FilterQuality.high,
     );
     // Moldura HUD em volta da imagem enquadrada.
     canvas.drawRRect(
