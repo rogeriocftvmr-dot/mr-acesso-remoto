@@ -2111,10 +2111,14 @@ class ImageModel with ChangeNotifier {
     // (contain, maior tamanho sem deformar). Antes era contain/1,5,
     // ou seja, a pinça encolhia a tela remota para uma faixinha no
     // meio do preto — exatamente o defeito visto no teste de 17/12.
-    // Build 31: em pé o enquadramento INICIAL é maior que o contain
-    // (ver CanvasModel._mobileFitScale, laterais cortadas e
-    // arrastáveis), mas o piso continua o contain: pinça para fora
-    // mostra a tela remota inteira quando o técnico quiser.
+    // Build 32: o enquadramento inicial volta a ser esse mesmo
+    // contain em qualquer orientação (ver
+    // CanvasModel._mobileFitScale). A ampliação em pé da build 31
+    // cortava as laterais de cara (só ~62% da largura visível) e o
+    // técnico cobrou tela cortada e uso estranho em pé no teste de
+    // 18/12; ampliar agora é gesto dele (pinça ou dois toques),
+    // nunca o estado inicial. O piso continua o contain: pinça
+    // para fora mostra a tela remota inteira quando ele quiser.
     return min(xscale, yscale);
   }
 
@@ -2445,37 +2449,104 @@ class CanvasModel with ChangeNotifier {
     }
   }
 
-  /// Build 31 (visual) — enquadramento inicial da sessão única.
+  /// Build 32 (visual) — enquadramento inicial da sessão única:
+  /// contain justo em QUALQUER orientação, como na build 29 —
+  /// maior tamanho sem deformar, tela remota inteira visível,
+  /// nenhuma borda cortada, centrado na área real (ver
+  /// setMobileViewportSize, que já exclui a barra de funções).
   ///
-  /// Deitado (ou tela remota em pé): contain justo, como na build
-  /// 29 — maior tamanho sem deformar, tela inteira visível.
-  ///
-  /// Celular EM PÉ com tela remota deitada (o caso do teste de
-  /// 18/12): contain justo vira faixinha no meio (1920x1080 em
-  /// ~393 px de largura = ~221 px de altura numa área de ~740,
-  /// preto/HUD enorme em cima e embaixo, texto ilegível). Aqui o
-  /// enquadramento inicial AMPLIA sem deformar, cortando as
-  /// laterais de forma simétrica e arrastável (panX/panY já
-  /// limitam às bordas; a pinça para fora volta ao contain justo,
-  /// que continua sendo o piso do zoom em ImageModel.minScale —
-  /// ou seja, a tela inteira continua alcançável com um gesto).
-  /// Teto da ampliação, o menor dos dois:
-  ///  - imagem ocupando no máximo 55% da altura da área; e
-  ///  - pelo menos 62% da largura da tela remota visível de cara
-  ///    (não esconde menu/botão das pontas sem o técnico arrastar).
-  /// Exemplo 393x740, remota 1920x1080: escala 0,330 (contra 0,205
-  /// do contain), imagem 634x356 — 1,6x maior, ~48% da altura.
+  /// A build 31 ampliava o enquadramento inicial com o celular em
+  /// pé e a tela remota deitada (escala 0,330 contra 0,205 do
+  /// contain numa área de 393x740 com remota 1920x1080), cortando
+  /// as laterais e deixando só ~62% da largura visível de cara.
+  /// No teste de 18/12 o técnico aprovou a rapidez, mas cobrou
+  /// exatamente isso: em pé estranho/difícil de mexer e tela
+  /// cortada nas bordas. Ampliar em pé passa a ser gesto dele —
+  /// pinça ou dois toques (ver toggleMobileZoom) — e voltar ao
+  /// contain é o mesmo gesto, sem precisar girar o aparelho.
+  /// Exemplo em pé, área 393x740, remota 1920x1080: escala 0,205,
+  /// imagem 393x221 inteira e centrada; sobra HUD em cima/embaixo,
+  /// mas nada da tela do cliente fica escondido.
   /// Toque/cursor não mudam de regra: usam o mesmo x/y/escala do
   /// canvas, então o ponto tocado continua sendo o ponto clicado.
   double _mobileFitScale(int displayWidth, int displayHeight, Size size) {
-    final contain =
-        min(size.width / displayWidth, size.height / displayHeight);
-    final portraitViewport = size.height > size.width;
-    final landscapeRemote = displayWidth > displayHeight;
-    if (!portraitViewport || !landscapeRemote) return contain;
-    final byHeight = size.height * 0.55 / displayHeight;
-    final byVisibleWidth = size.width / (displayWidth * 0.62);
-    return max(contain, min(byHeight, byVisibleWidth));
+    return min(size.width / displayWidth, size.height / displayHeight);
+  }
+
+  /// A área visível real do celular está em pé? Usa getSize() (a
+  /// área medida pela página, sem barra de funções/área segura),
+  /// a mesma conta do enquadramento — não a orientação do
+  /// aparelho, que pode divergir da área útil (teclado, barra).
+  bool get isMobilePortraitViewport {
+    if (!isMobile) return false;
+    final size = getSize();
+    return !size.isEmpty && size.height > size.width;
+  }
+
+  /// Escala do contain justo para a tela/área atuais, ou null sem
+  /// geometria conhecida. Nunca abaixo do piso do zoom
+  /// (ImageModel.minScale): se a imagem entregue tiver resolução
+  /// diferente da tela remota, o piso pode ficar acima do contain
+  /// geométrico, e é nele que a pinça para — usar o maior dos dois
+  /// evita o dois-toques tentar voltar a uma escala inalcançável
+  /// e ficar preso sem ampliar de novo. Sem imagem, minScale é um
+  /// placeholder (1,5) e não entra na conta.
+  double? _currentMobileFitScale() {
+    if (!isMobile) return null;
+    final displayWidth = getDisplayWidth();
+    final displayHeight = getDisplayHeight();
+    final size = getSize();
+    if (displayWidth == 0 ||
+        displayHeight == 0 ||
+        size.width == 0 ||
+        size.height == 0) {
+      return null;
+    }
+    final fit = _mobileFitScale(displayWidth, displayHeight, size);
+    final imageModel = parent.target?.imageModel;
+    if (imageModel == null || imageModel.image == null) return fit;
+    return max(fit, imageModel.minScale);
+  }
+
+  /// A tela está ampliada acima do contain justo (pinça ou dois
+  /// toques)? Derivado da escala atual, sem estado novo para
+  /// dessincronizar ao girar o aparelho, trocar de tela ou
+  /// restaurar o teclado — nesses caminhos o enquadramento é
+  /// refeito e a resposta acompanha sozinha. A folga de 5% evita
+  /// que arredondamento do contain conte como zoom.
+  bool get isMobileZoomedAboveFit {
+    final fit = _currentMobileFitScale();
+    return fit != null && fit > 0 && _scale > fit * 1.05;
+  }
+
+  /// Build 32 (visual) — dois toques com o celular em pé alternam
+  /// contain justo <-> ampliado (~2x o contain), centrado no
+  /// toque. Reusa updateScale: o ponto sob o dedo fica no lugar,
+  /// a escala é limitada a [minScale, maxScale] e
+  /// _clampMobileOffset centra o eixo menor que a área e para o
+  /// arrasto nas bordas do eixo maior — ou seja, ampliado continua
+  /// arrastável (dois dedos/pinça, ou o cursor no modo mouse) e
+  /// voltar ao contain recentra a tela inteira.
+  ///
+  /// Devolve false sem mexer em nada quando o gesto não é zoom —
+  /// fora do celular em pé, canvas travado, estilo personalizado
+  /// (escala escolhida pelo técnico continua respeitada) ou sem
+  /// imagem — para quem chama manter o clique duplo remoto atual.
+  /// Deitado nunca passa por aqui: lá dois toques continuam sendo
+  /// clique duplo na tela do cliente, como aprovado no teste.
+  bool toggleMobileZoom(Offset focalPoint) {
+    if (!isMobilePortraitViewport || _locked) return false;
+    if (_lastViewStyle.style == kRemoteViewStyleCustom) return false;
+    if (parent.target?.imageModel.image == null) return false;
+    final fit = _currentMobileFitScale();
+    if (fit == null || fit <= 0 || _scale <= 0) return false;
+    final target = _scale > fit * 1.05 ? fit : fit * 2;
+    final before = _scale;
+    updateScale(target / _scale, focalPoint);
+    // Se o teto/piso já estava atingido e nada mudou, o gesto não
+    // foi consumido como zoom: quem chama pode tratar como clique
+    // duplo remoto em vez de engolir os dois toques.
+    return (_scale - before).abs() > 0.0001;
   }
 
   Size getSize() {
@@ -2579,8 +2650,11 @@ class CanvasModel with ChangeNotifier {
         displayHeight != 0 &&
         size.width != 0 &&
         size.height != 0) {
-      // Build 31: em pé com tela deitada, enquadramento inicial
-      // ampliado (ver _mobileFitScale); deitado, contain justo.
+      // Build 32: contain justo em qualquer orientação, sem
+      // cortar borda nenhuma (ver _mobileFitScale). Girar o
+      // aparelho, trocar de tela ou mudar a área visível volta
+      // para cá e desfaz o zoom dos dois toques/pinça — mesmo
+      // comportamento que a pinça já tinha.
       _scale = _mobileFitScale(displayWidth, displayHeight, size);
     }
 
@@ -3047,9 +3121,9 @@ class CanvasModel with ChangeNotifier {
       return;
     }
     // Build 31: sem posição de cursor conhecida (-10000), mantém o
-    // enquadramento centrado de _resetCanvasOffset. Com o
-    // enquadramento ampliado em pé (imagem maior que a área), a
-    // conta antiga colava a imagem na borda esquerda.
+    // enquadramento centrado de _resetCanvasOffset. Com zoom
+    // (pinça/dois toques, imagem maior que a área), a conta antiga
+    // colava a imagem na borda esquerda.
     final cursor = parent.target?.cursorModel.offset;
     if (cursor == null || cursor.dx < -9000 || cursor.dy < -9000) {
       return;
