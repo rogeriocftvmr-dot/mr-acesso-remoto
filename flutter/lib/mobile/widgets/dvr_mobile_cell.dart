@@ -1,5 +1,7 @@
 // Caminho no repositório: flutter/lib/mobile/widgets/dvr_mobile_cell.dart
-// Painel DVR do MR Acesso Remoto — grade no celular (build 21).
+// Painel DVR do MR Acesso Remoto — grade no celular (build 21;
+// contain justo sem corte nas bordas e dois toques robustos na
+// build 32).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -27,9 +29,14 @@ import 'mr_cursor_overlay.dart';
 /// chegar: o estado só decide o que fica por cima (lição do P0-1 do PC).
 ///
 /// Na grade, tocar no quadro NÃO clica no cliente: abre o quadro em tela
-/// cheia. Na tela cheia o toque controla: tocar clica onde tocou,
-/// arrastar move/arrasta, segurar é clique direito e dois dedos rolam a
-/// página. Zoom de pinça e modos de mouse ficam na "Sessão completa".
+/// cheia (um toque só, no encostar — mantido na build 32). Na tela
+/// cheia o toque controla: tocar clica onde tocou, arrastar
+/// move/arrasta, segurar é clique direito, dois dedos rolam a página
+/// e dois toques voltam à grade. Para o clique simples não disparar
+/// antes do segundo toque ele espera a janela de dois toques
+/// (450 ms na build 32 — era 250 ms e o segundo toque dele não
+/// entrava); o botão de voltar da mini-barra continua imediato.
+/// Zoom de pinça e modos de mouse ficam na "Sessão completa".
 ///
 /// A senha nunca aparece aqui: na primeira conexão de cada cliente o
 /// diálogo de senha da própria sessão aparece por cima da grade (por
@@ -186,7 +193,21 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   Timer? _longPressTimer;
   Timer? _singleTapTimer;
   Offset? _downPos;
+  DateTime? _downAt;
   bool _dragging = false;
+
+  /// Build 32: dois toques robustos na tela cheia. Janela de
+  /// 450 ms entre soltar o primeiro toque e encostar o segundo
+  /// (era 250 ms soltar->soltar, curto demais para o ritmo dele) e
+  /// tolerância de 72 px entre os dois toques. O preço é o clique
+  /// simples esperar esses 450 ms antes de clicar no cliente —
+  /// sem a espera, o primeiro clique dispararia e dois toques
+  /// nunca voltariam à grade. Toque longe do anterior não espera:
+  /// o anterior clica na hora e o novo vira o pendente.
+  static const Duration _doubleTapWindow = Duration(milliseconds: 450);
+  static const double _doubleTapSlop = 72;
+  Offset? _pendingTapPos;
+  DateTime? _pendingTapAt;
   bool _rightClicked = false;
   double _scrollAccum = 0;
 
@@ -349,7 +370,15 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   Rect? _fitRectSize(Size box, Size remote) {
     if (box.isEmpty || remote.width == 0 || remote.height == 0) return null;
-    final scale = math.max(box.width / remote.width, box.height / remote.height); // build 27: preenche o quadrado (cover)
+    // Build 32: contain justo (math.min), igual ao quad — ver
+    // _DvrImagePainter. Cover (math.max, build 27) preenchia o
+    // quadro cortando as bordas da tela do cliente (barra de
+    // título/tarefas e laterais sumiam). Desenho, toque e cursor
+    // usam ESTE retângulo, então o ponto tocado é o ponto
+    // clicado, inclusive nas bordas; as faixas que sobram são a
+    // moldura HUD do quadro, não preto solto.
+    final scale =
+        math.min(box.width / remote.width, box.height / remote.height);
     final w = remote.width * scale;
     final h = remote.height * scale;
     return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
@@ -455,12 +484,45 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _toggleKeyboard();
   }
 
+  /// Clique do toque simples (no cursor, no modo mouse; onde
+  /// tocou, no toque direto).
+  void _clickAtTap(Offset pos) {
+    if (_mouseMode) {
+      _tapAtCursor(MouseButtons.left);
+    } else {
+      _moveTo(pos);
+      _ffi?.inputModel.tap(MouseButtons.left);
+    }
+  }
+
+  /// Dispara já o clique do toque pendente (build 32): usado quando
+  /// o gesto seguinte prova que não era dois toques — toque longe,
+  /// arrasto, segurar (clique direito) ou cancelamento. Sem isso o
+  /// clique sairia atrasado, já com o cursor em outro lugar.
+  void _flushPendingTap() {
+    _singleTapTimer?.cancel();
+    _singleTapTimer = null;
+    final pos = _pendingTapPos;
+    _pendingTapPos = null;
+    _pendingTapAt = null;
+    if (pos != null && mounted) _clickAtTap(pos);
+  }
+
+  /// Descarta o toque pendente sem clicar: dois toques (volta à
+  /// grade) e rolagem de dois dedos, como antes.
+  void _discardPendingTap() {
+    _singleTapTimer?.cancel();
+    _singleTapTimer = null;
+    _pendingTapPos = null;
+    _pendingTapAt = null;
+  }
+
   void _onPointerDown(PointerDownEvent event) {
     _pointers[event.pointer] = event.localPosition;
     if (_pointers.length == 2) {
       // Segundo dedo: cancela clique/arrasto e vira rolagem.
       _longPressTimer?.cancel();
-      _singleTapTimer?.cancel();
+      _discardPendingTap();
       if (_dragging) {
         _ffi?.inputModel.tapUp(MouseButtons.left);
         _dragging = false;
@@ -470,13 +532,21 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     }
     if (_pointers.length > 1) return;
     _downPos = event.localPosition;
+    _downAt = DateTime.now();
     _dragging = false;
     _rightClicked = false;
+    // Build 32: encostou de novo com clique pendente — segura a
+    // decisão até soltar (dois toques), segurar (clique direito)
+    // ou arrastar; o timer de 450 ms não dispara no meio do gesto.
+    _singleTapTimer?.cancel();
     if (!_mouseMode) _moveTo(event.localPosition);
     // Segurar sem mexer = clique direito (no cursor, no modo mouse).
     _longPressTimer?.cancel();
     _longPressTimer = Timer(const Duration(milliseconds: 500), () {
       if (!mounted || _dragging || _pointers.length != 1) return;
+      // Toque anterior era clique de verdade: clica antes do
+      // clique direito, na ordem em que ele tocou.
+      _flushPendingTap();
       _rightClicked = true;
       if (_mouseMode) {
         _tapAtCursor(MouseButtons.right);
@@ -519,6 +589,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     }
     if (_rightClicked) return;
     if (_mouseMode && !_dragging) {
+      // Arrastar para movimentar o cursor não é segundo toque:
+      // o clique pendente sai já, com o cursor onde estava.
+      if (_pendingTapPos != null &&
+          (event.localPosition - down).distance > 24) {
+        _flushPendingTap();
+      }
       if (previous != null) {
         _moveCursorBy(event.localPosition - previous);
       }
@@ -526,7 +602,9 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     }
     if (!_dragging && (event.localPosition - down).distance > 10) {
       // Mexeu: vira arrasto (botão esquerdo apertado onde começou).
+      // O clique pendente do toque anterior sai antes do arrasto.
       _longPressTimer?.cancel();
+      _flushPendingTap();
       _dragging = true;
       _moveTo(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
@@ -544,26 +622,38 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     } else if (!_rightClicked) {
-      // Build 30: dois toques voltam à grade sem reconectar; toque
-      // simples espera 250 ms e clica (no cursor, no modo mouse;
-      // onde tocou, no toque direto).
+      // Build 32: dois toques voltam à grade sem reconectar.
+      // Conta como dois toques se o segundo encostou dentro da
+      // janela de 450 ms depois de soltar o primeiro e perto dele
+      // (72 px); soltar pode demorar um pouco sem perder o gesto.
       final pos = event.localPosition;
-      if (_singleTapTimer?.isActive ?? false) {
-        _singleTapTimer?.cancel();
+      final pendingPos = _pendingTapPos;
+      final pendingAt = _pendingTapAt;
+      final downAt = _downAt ?? DateTime.now();
+      final isDoubleTap = pendingPos != null &&
+          pendingAt != null &&
+          downAt.difference(pendingAt) <= _doubleTapWindow &&
+          (pos - pendingPos).distance <= _doubleTapSlop;
+      if (isDoubleTap) {
+        _discardPendingTap();
         _model.focusedCellId.value = null;
       } else {
-        _singleTapTimer = Timer(const Duration(milliseconds: 250), () {
+        // Toque simples (ou longe/fora da janela): o pendente
+        // anterior clica já e este espera a janela pelo segundo
+        // toque antes de clicar.
+        _flushPendingTap();
+        _pendingTapPos = pos;
+        _pendingTapAt = DateTime.now();
+        _singleTapTimer = Timer(_doubleTapWindow, () {
           if (!mounted) return;
-          if (_mouseMode) {
-            _tapAtCursor(MouseButtons.left);
-          } else {
-            _moveTo(pos);
-            _ffi?.inputModel.tap(MouseButtons.left);
-          }
+          _pendingTapPos = null;
+          _pendingTapAt = null;
+          _clickAtTap(pos);
         });
       }
     }
     _downPos = null;
+    _downAt = null;
     _rightClicked = false;
   }
 
@@ -574,7 +664,11 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     }
+    // Gesto interrompido pelo sistema: o toque já completado
+    // clica; o interrompido não vira meio dois-toques depois.
+    _flushPendingTap();
     _downPos = null;
+    _downAt = null;
     _rightClicked = false;
   }
 
@@ -869,6 +963,8 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     // Na grade: tocar abre em tela cheia, não clica no cliente.
     // Build 31: Listener bruto — abre no encostar, sem esperar o
     // reconhecedor de toque disputar com as camadas por cima.
+    // Build 32: continua um toque só (dois toques aqui atrasaria
+    // a abertura que ele aprovou); dois toques é para voltar.
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: (_) => _model.focusedCellId.value = _client.id,
@@ -988,8 +1084,19 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   }
 }
 
-/// Desenha a imagem remota encaixada (contain) no quadro. Não usa o
-/// canvas da sessão única, que é dimensionado para a janela inteira.
+/// Desenha a imagem remota encaixada (contain justo) no quadro.
+/// Não usa o canvas da sessão única, que é dimensionado para a
+/// janela inteira.
+///
+/// Build 32 — contain, não cover (igual à decisão do quad na
+/// build 29): cover (math.max, build 27) preenchia o quadro
+/// cortando as bordas da tela do cliente — barra de título, barra
+/// de tarefas e laterais sumiam, justo onde o técnico clica.
+/// Contain (math.min) mostra a tela inteira no maior tamanho sem
+/// deformar; as faixas que sobram são o fundo HUD do quadro com a
+/// moldura ciano em volta da imagem, não preto solto. O toque usa
+/// o MESMO retângulo (_fitRectSize, math.min), então o ponto
+/// tocado é o ponto clicado, inclusive nas bordas.
 class _DvrImagePainter extends CustomPainter {
   final ui.Image? image;
 
@@ -999,7 +1106,7 @@ class _DvrImagePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final img = image;
     if (img == null || size.isEmpty) return;
-    final scale = math.max(size.width / img.width, size.height / img.height); // build 27: preenche o quadrado (cover)
+    final scale = math.min(size.width / img.width, size.height / img.height);
     final w = img.width * scale;
     final h = img.height * scale;
     final dst = Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
@@ -1013,6 +1120,15 @@ class _DvrImagePainter extends CustomPainter {
       Paint()
         ..filterQuality =
             scale < 1 ? FilterQuality.medium : FilterQuality.high,
+    );
+    // Moldura HUD em volta da imagem enquadrada (mesmo padrão do
+    // quad): separa a tela do cliente das faixas do contain.
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(dst.deflate(0.75), const Radius.circular(4)),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = MyTheme.hudCyan.withOpacity(0.85),
     );
   }
 
