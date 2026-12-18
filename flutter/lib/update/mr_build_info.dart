@@ -10,7 +10,7 @@ class MrBuildInfo {
   MrBuildInfo._();
 
   /// Build do APK Android.
-  static const int androidBuild = 30;
+  static const int androidBuild = 31;
 
   /// Build do programa Windows.
   static const int windowsBuild = 18;
