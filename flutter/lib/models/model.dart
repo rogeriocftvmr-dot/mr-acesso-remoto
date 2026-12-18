@@ -1964,6 +1964,13 @@ class ImageModel with ChangeNotifier {
 
   final List<Function(String)> callbacksOnFirstImage = [];
 
+  /// Build 31: prova de vida do stream. O pool usa isto para saber
+  /// se a imagem está ao vivo ou congelada (quadro parado com a
+  /// sessão "conectada") e pedir quadro completo/reassinar a
+  /// captura sem esperar o técnico perceber.
+  int frameCount = 0;
+  DateTime? lastFrameAt;
+
   ImageModel(this.parent) {
     sessionId = parent.target!.sessionId;
   }
@@ -1971,6 +1978,11 @@ class ImageModel with ChangeNotifier {
   get useTextureRender => _useTextureRender;
 
   addCallbackOnFirstImage(Function(String) cb) => callbacksOnFirstImage.add(cb);
+
+  /// Build 31: limpa a marca de buffer não buscado no núcleo
+  /// (destrava stream congelado sem reconectar).
+  void releaseNextFrame(int display) =>
+      platformFFI.nextRgba(sessionId, display);
 
   clearImage() => _image = null;
 
@@ -2000,8 +2012,13 @@ class ImageModel with ChangeNotifier {
       await decodeAndUpdate(display, rgba);
     } catch (e) {
       debugPrint('onRgba error: $e');
+    } finally {
+      // Build 31: liberar o próximo quadro SEMPRE. Se esta chamada
+      // não acontece, o núcleo marca o buffer como "válido/não
+      // buscado" e descarta todos os quadros seguintes: a tela
+      // congela na última imagem com mouse e barra funcionando.
+      platformFFI.nextRgba(sessionId, display);
     }
-    platformFFI.nextRgba(sessionId, display);
   }
 
   // web only: image already created from a decoded WebCodecs frame
@@ -2013,10 +2030,22 @@ class ImageModel with ChangeNotifier {
   decodeAndUpdate(int display, Uint8List rgba) async {
     final pid = parent.target?.id;
     final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
+    final width = rect?.width.toInt() ?? 0;
+    final height = rect?.height.toInt() ?? 0;
+    // Build 31: quadro sem geometria conhecida (peer info ainda não
+    // chegou, monitor trocado no meio) ou curto demais NÃO apaga a
+    // última imagem boa. Antes decodificava 0x0, o update(null)
+    // descartava a imagem anterior sem avisar ninguém e a tela
+    // cheia nascia preta com o toque morto.
+    if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+      debugPrint(
+          'MR frame ignorado: display=$display ${width}x$height bytes=${rgba.length}');
+      return;
+    }
     final image = await img.decodeImageFromPixels(
       rgba,
-      rect?.width.toInt() ?? 0,
-      rect?.height.toInt() ?? 0,
+      width,
+      height,
       isWeb | isWindows | isLinux
           ? ui.PixelFormat.rgba8888
           : ui.PixelFormat.bgra8888,
@@ -2025,6 +2054,8 @@ class ImageModel with ChangeNotifier {
       image?.dispose();
       return;
     }
+    // Decodificação que volta vazia mantém a última imagem boa.
+    if (image == null) return;
     await update(image);
   }
 
@@ -2044,7 +2075,14 @@ class ImageModel with ChangeNotifier {
     if (_disposeIfStale(image, isCurrentSession)) return;
     _image?.dispose();
     _image = image;
-    if (image != null) notifyListeners();
+    if (image != null) {
+      frameCount++;
+      lastFrameAt = DateTime.now();
+    }
+    // Build 31: avisar também quando a imagem some. Sem isto o
+    // pintor continuava com a imagem já descartada (preto) e o
+    // véu "Conectando" nunca reagia, porque ele só olhava o status.
+    notifyListeners();
   }
 
   bool _disposeIfStale(ui.Image? image, bool Function()? isCurrentSession) {
@@ -2073,8 +2111,10 @@ class ImageModel with ChangeNotifier {
     // (contain, maior tamanho sem deformar). Antes era contain/1,5,
     // ou seja, a pinça encolhia a tela remota para uma faixinha no
     // meio do preto — exatamente o defeito visto no teste de 17/12.
-    // Daqui só se amplia (e arrasta), nunca se encolhe abaixo da
-    // moldura.
+    // Build 31: em pé o enquadramento INICIAL é maior que o contain
+    // (ver CanvasModel._mobileFitScale, laterais cortadas e
+    // arrastáveis), mas o piso continua o contain: pinça para fora
+    // mostra a tela remota inteira quando o técnico quiser.
     return min(xscale, yscale);
   }
 
@@ -2405,6 +2445,39 @@ class CanvasModel with ChangeNotifier {
     }
   }
 
+  /// Build 31 (visual) — enquadramento inicial da sessão única.
+  ///
+  /// Deitado (ou tela remota em pé): contain justo, como na build
+  /// 29 — maior tamanho sem deformar, tela inteira visível.
+  ///
+  /// Celular EM PÉ com tela remota deitada (o caso do teste de
+  /// 18/12): contain justo vira faixinha no meio (1920x1080 em
+  /// ~393 px de largura = ~221 px de altura numa área de ~740,
+  /// preto/HUD enorme em cima e embaixo, texto ilegível). Aqui o
+  /// enquadramento inicial AMPLIA sem deformar, cortando as
+  /// laterais de forma simétrica e arrastável (panX/panY já
+  /// limitam às bordas; a pinça para fora volta ao contain justo,
+  /// que continua sendo o piso do zoom em ImageModel.minScale —
+  /// ou seja, a tela inteira continua alcançável com um gesto).
+  /// Teto da ampliação, o menor dos dois:
+  ///  - imagem ocupando no máximo 55% da altura da área; e
+  ///  - pelo menos 62% da largura da tela remota visível de cara
+  ///    (não esconde menu/botão das pontas sem o técnico arrastar).
+  /// Exemplo 393x740, remota 1920x1080: escala 0,330 (contra 0,205
+  /// do contain), imagem 634x356 — 1,6x maior, ~48% da altura.
+  /// Toque/cursor não mudam de regra: usam o mesmo x/y/escala do
+  /// canvas, então o ponto tocado continua sendo o ponto clicado.
+  double _mobileFitScale(int displayWidth, int displayHeight, Size size) {
+    final contain =
+        min(size.width / displayWidth, size.height / displayHeight);
+    final portraitViewport = size.height > size.width;
+    final landscapeRemote = displayWidth > displayHeight;
+    if (!portraitViewport || !landscapeRemote) return contain;
+    final byHeight = size.height * 0.55 / displayHeight;
+    final byVisibleWidth = size.width / (displayWidth * 0.62);
+    return max(contain, min(byHeight, byVisibleWidth));
+  }
+
   Size getSize() {
     final viewport = _mobileViewportSize;
     if (isMobile && viewport != null && !viewport.isEmpty) {
@@ -2506,9 +2579,9 @@ class CanvasModel with ChangeNotifier {
         displayHeight != 0 &&
         size.width != 0 &&
         size.height != 0) {
-      final s1 = size.width / displayWidth;
-      final s2 = size.height / displayHeight;
-      _scale = s1 < s2 ? s1 : s2;
+      // Build 31: em pé com tela deitada, enquadramento inicial
+      // ampliado (ver _mobileFitScale); deitado, contain justo.
+      _scale = _mobileFitScale(displayWidth, displayHeight, size);
     }
 
     // Apply custom scale percent when in Custom mode
@@ -2891,9 +2964,7 @@ class CanvasModel with ChangeNotifier {
       final dh = getDisplayHeight();
       final size = getSize();
       if (dw != 0 && dh != 0 && size.width != 0 && size.height != 0) {
-        final s1 = size.width / dw;
-        final s2 = size.height / dh;
-        _scale = s1 < s2 ? s1 : s2;
+        _scale = _mobileFitScale(dw, dh, size);
       }
     } else if (kIgnoreDpi &&
         _lastViewStyle.style == kRemoteViewStyleOriginal) {
@@ -2973,6 +3044,14 @@ class CanvasModel with ChangeNotifier {
     Rect? imageRect = parent.target?.ffiModel.rect;
     if (imageRect == null) {
       // unreachable
+      return;
+    }
+    // Build 31: sem posição de cursor conhecida (-10000), mantém o
+    // enquadramento centrado de _resetCanvasOffset. Com o
+    // enquadramento ampliado em pé (imagem maior que a área), a
+    // conta antiga colava a imagem na borda esquerda.
+    final cursor = parent.target?.cursorModel.offset;
+    if (cursor == null || cursor.dx < -9000 || cursor.dy < -9000) {
       return;
     }
     final maxX = 0.0;
