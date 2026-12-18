@@ -88,9 +88,11 @@ class MrCursorOverlay extends StatelessWidget {
                     ((remote.dy - originY) / remoteH).clamp(0.0, 1.0) *
                         fit.height,
               );
-              return CustomPaint(
-                size: bodySize,
-                painter: _MrCursorPainter(tip: local),
+              return RepaintBoundary(
+                child: CustomPaint(
+                  size: bodySize,
+                  painter: _MrCursorPainter(tip: local),
+                ),
               );
             },
           );
@@ -121,13 +123,16 @@ class _MrCursorPainter extends CustomPainter {
       ..lineTo(tip.dx + w * 0.60, tip.dy + h * 0.64)
       ..lineTo(tip.dx + w, tip.dy + h * 0.64)
       ..close();
-    // Brilho ciano atrás (identidade HUD) + contorno escuro +
-    // preenchimento branco: aparece em qualquer fundo.
+    // Build 31: sem brilho com blur (MaskFilter a cada movimento
+    // do cursor, em cada quadrado, era custo puro). Halo ciano é
+    // só um traço largo translúcido atrás da seta.
     canvas.drawPath(
       path,
       Paint()
-        ..color = MyTheme.hudCyan.withOpacity(0.45)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4
+        ..strokeJoin = StrokeJoin.round
+        ..color = MyTheme.hudCyan.withOpacity(0.35),
     );
     canvas.drawPath(path, Paint()..color = Colors.white);
     canvas.drawPath(
