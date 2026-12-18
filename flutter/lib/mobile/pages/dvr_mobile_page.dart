@@ -1,5 +1,6 @@
 // Caminho no repositório: flutter/lib/mobile/pages/dvr_mobile_page.dart
-// Painel DVR do MR Acesso Remoto — grade no celular (build 21).
+// Painel DVR do MR Acesso Remoto — grade no celular (build 21;
+// botão quad abrindo os monitores do cliente na build 32).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -15,11 +16,18 @@ import '../../update/mr_update.dart';
 import '../mr_keepalive.dart';
 import '../widgets/dvr_clients_sheet.dart';
 import '../widgets/dvr_mobile_cell.dart';
+import 'quad_page.dart';
 
 /// Painel DVR no celular: grade 2x2 com até 4 clientes ao vivo.
 ///
 /// Tocar num quadro abre ele em tela cheia sem reconectar (os outros
 /// continuam montados escondidos, sessão viva); voltar retorna à grade.
+/// O botão de grade (grid_view) da barra abre o quad 2x2 com os
+/// monitores do cliente comandado pela barra (build 32) — a grade
+/// deste painel é de CLIENTES (1 cliente = 1 quadro); quem mostra os
+/// monitores de um cliente lado a lado é o quad. Voltar do quad cai
+/// neste painel, no mesmo estado (grade ou tela cheia), sem
+/// desconectar ninguém.
 /// O cadastro de clientes fica neste aparelho. Fechar o painel
 /// desconecta as sessões da grade.
 class DvrMobilePage extends StatefulWidget {
@@ -40,16 +48,18 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
   bool _showBar = true;
   Timer? _reabrirTimer;
 
+  /// Build 32: quad aberto por cima deste painel (impede abrir dois
+  /// com toque duplo no botão) e reafirmação da orientação ao voltar.
+  bool _quadAberto = false;
+  Timer? _orientacaoTimer;
+
   @override
   void initState() {
     super.initState();
     _model = DvrModel();
     // Build 30: painel DVR deitado, igual ao quad (grade 2x2 em pé
     // espreme as telas); sair devolve a orientação livre.
-    SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
+    _forcarDeitado();
     // Abriu o painel, a grade entra COMPLETA sozinha (build 30):
     // até 4 clientes cadastrados, marcados primeiro. Reentrar
     // depois de voltar adota as sessões que ficaram no pool.
@@ -73,6 +83,7 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
   @override
   void dispose() {
     _reabrirTimer?.cancel();
+    _orientacaoTimer?.cancel();
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     // Build 30: sair do painel NÃO desconecta ninguém. As células
     // devolvem as sessões ao pool ao desmontar; reabrir o painel
@@ -191,6 +202,79 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
       return;
     }
     Navigator.of(context).pop();
+  }
+
+  /// Painel DVR sempre deitado (build 30). Reafirmado ao voltar do
+  /// quad, cujo dispose libera a orientação (build 32).
+  void _forcarDeitado() {
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+  }
+
+  /// Nome do cliente comandado pela barra, para o quad rotular os
+  /// quadrados (cai para o próprio id se o cadastro não tem nome).
+  String _barClientName(String id) {
+    for (final slot in _model.slots) {
+      if (slot.client.id == id && slot.client.name.isNotEmpty) {
+        return slot.client.name;
+      }
+    }
+    for (final client in _model.clients) {
+      if (client.id == id && client.name.isNotEmpty) return client.name;
+    }
+    return id;
+  }
+
+  /// Build 32: botão de grade abre o QUAD de verdade — os 4
+  /// quadrados com os monitores do cliente comandado pela barra
+  /// (o de tela cheia, senão o primeiro da grade, mesma regra dos
+  /// botões 1/2/3, teclado e mouse). Antes ele só saía da tela
+  /// cheia e, já na grade, não fazia nada: apertar não abria grade
+  /// nenhuma. As sessões deste painel continuam vivas por baixo
+  /// (o quad adota as irmãs do pool); voltar do quad cai aqui, no
+  /// mesmo estado, sem desconectar ninguém.
+  Future<void> _openQuadMonitores() async {
+    if (_quadAberto) return;
+    final id = _barClientId;
+    final actions = _barActions;
+    final monitors = actions?.displayCount() ?? 0;
+    if (id == null || actions == null || monitors <= 0) {
+      // Sem cliente conectado (ou ainda conectando, sem saber os
+      // monitores) não há quad para abrir: avisa em vez de abrir
+      // quadrado vazio ou não fazer nada.
+      showToast('Nenhum cliente conectado ainda. '
+          'Espere um cliente conectar na grade para abrir o quad '
+          'com os monitores dele.');
+      return;
+    }
+    _quadAberto = true;
+    // Teclado da tela cheia não fica aberto por cima do quad.
+    FocusScope.of(context).unfocus();
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => QuadPage(
+            peerId: id,
+            peerName: _barClientName(id),
+            displayCount: monitors,
+          ),
+        ),
+      );
+    } finally {
+      _quadAberto = false;
+    }
+    if (!mounted) return;
+    // O dispose do quad libera a orientação (DeviceOrientation
+    // .values) e ele roda no FIM da transição de volta: reafirmar
+    // só agora seria desfeito por ele ~300 ms depois e o painel
+    // ficaria em pé. Reafirma já e de novo depois da transição.
+    _forcarDeitado();
+    _orientacaoTimer?.cancel();
+    _orientacaoTimer = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) _forcarDeitado();
+    });
   }
 
   @override
@@ -315,7 +399,11 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
   /// única e do quad: voltar, monitores 1/2/3, grade, teclado,
   /// mouse, águia, mais opções e recolher. Age no quadro em tela
   /// cheia (ou no primeiro da grade); trocar de monitor aqui troca
-  /// a tela daquele quadro, sem reconectar.
+  /// a tela daquele quadro, sem reconectar. Build 32: o botão de
+  /// grade (grid_view) abre o quad com os monitores desse cliente
+  /// (igual ao grid_view da sessão única); voltar à grade de
+  /// clientes tem botão próprio em tela cheia (view_module), além
+  /// do X e do Mais opções.
   Widget _buildFunctionBar() {
     return Container(
       decoration: const BoxDecoration(
@@ -340,7 +428,13 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _barButton(Icons.clear, 'Voltar', _voltar),
+                      _barButton(
+                        Icons.clear,
+                        focused != null
+                            ? 'Voltar à grade de clientes'
+                            : 'Sair do painel (sem desconectar)',
+                        _voltar,
+                      ),
                       for (var i = 0; i < monitors && i < 4; i++)
                         InkWell(
                           onTap: () => actions?.switchDisplay(i),
@@ -370,15 +464,20 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
                             ),
                           ),
                         ),
+                      // Build 32: em tela cheia, voltar à grade de
+                      // clientes continua a um toque (este botão, o
+                      // X e o Mais opções); o grid_view é o quad
+                      // dos monitores, na grade e na tela cheia.
+                      if (focused != null)
+                        _barButton(
+                          Icons.view_module,
+                          'Voltar à grade de clientes',
+                          () => _model.focusedCellId.value = null,
+                        ),
                       _barButton(
                         Icons.grid_view,
-                        focused != null ? 'Voltar à grade' : 'Grade DVR',
-                        () {
-                          if (focused != null) {
-                            _model.focusedCellId.value = null;
-                          }
-                        },
-                        active: focused == null,
+                        'Quad — monitores deste cliente',
+                        _openQuadMonitores,
                       ),
                       _barButton(Icons.keyboard, 'Teclado', () {
                         final a = _barActions;
@@ -501,10 +600,12 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
           children: [
             ListTile(
               leading: Icon(
-                  focused != null ? Icons.grid_view : Icons.fullscreen,
+                  focused != null ? Icons.view_module : Icons.fullscreen,
                   color: Colors.white70),
               title: Text(
-                  focused != null ? 'Voltar à grade' : 'Tela cheia',
+                  focused != null
+                      ? 'Voltar à grade de clientes'
+                      : 'Tela cheia deste cliente',
                   style: const TextStyle(color: Colors.white)),
               onTap: () {
                 Navigator.of(sheetContext).pop();
@@ -514,6 +615,15 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
                   final id = _barClientId;
                   if (id != null) _model.focusedCellId.value = id;
                 }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.grid_view, color: Colors.white70),
+              title: const Text('Quad — monitores deste cliente',
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _openQuadMonitores();
               },
             ),
             ListTile(
