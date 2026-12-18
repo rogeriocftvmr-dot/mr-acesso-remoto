@@ -1,7 +1,8 @@
 // Caminho no repositório: flutter/lib/mobile/widgets/quad_cell.dart
 // Quad dentro da sessão — MR Acesso Remoto (build 22; pool e
 // transferência entre quadrados na build 28; enquadramento justo,
-// mini-barra sobreposta e barra de funções na build 29).
+// mini-barra sobreposta e barra de funções na build 29; dois
+// toques robustos na build 32).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -44,8 +45,10 @@ import 'mr_cursor_overlay.dart';
 /// cheia o toque controla (clica, arrasta, segurar = clique direito,
 /// dois dedos rolam) e dois toques voltam ao quad. Para o clique da
 /// tela cheia não disparar antes do segundo toque, o clique simples
-/// espera 250 ms — é o preço do "dois cliques volta" que ele pediu;
-/// o botão de voltar na mini-barra continua imediato.
+/// espera a janela de dois toques (450 ms na build 32 — era 250 ms
+/// e o segundo toque dele não entrava) — é o preço do "dois cliques
+/// volta" que ele pediu; o botão de voltar na mini-barra continua
+/// imediato.
 /// Build 29: ações que a barra de funções do quad (igual à da
 /// sessão única) dispara no quadrado selecionado/em tela cheia.
 /// A célula se registra ao montar e se desregistra ao desmontar;
@@ -204,6 +207,28 @@ class _QuadCellState extends State<QuadCell> {
   Offset? _downPos;
   DateTime? _downAt;
   bool _dragging = false;
+
+  /// Build 32: dois toques robustos. Na grade, janela de 600 ms
+  /// entre soltar o primeiro toque e encostar o segundo (era
+  /// 400 ms), primeiro toque de até 500 ms encostado (era 400 ms)
+  /// e folga de 40 px sem mexer (era 24 px) — o toque dele é mais
+  /// lento e menos preciso que a janela antiga. Na tela cheia,
+  /// janela de 450 ms (era 250 ms soltar->soltar): o preço é o
+  /// clique simples esperar esses 450 ms antes de clicar no
+  /// cliente, senão o primeiro clique dispararia e dois toques
+  /// nunca voltariam ao quad. Nos dois casos o segundo toque tem
+  /// que ser perto do primeiro (72 px): dois cliques longe um do
+  /// outro são dois cliques, não dois toques — o anterior clica
+  /// na hora, sem esperar.
+  static const Duration _gridDoubleTapWindow =
+      Duration(milliseconds: 600);
+  static const Duration _gridTapMaxDuration =
+      Duration(milliseconds: 500);
+  static const double _gridTapSlop = 40;
+  static const Duration _doubleTapWindow = Duration(milliseconds: 450);
+  static const double _doubleTapSlop = 72;
+  Offset? _pendingTapPos;
+  DateTime? _pendingTapAt;
   bool _rightClicked = false;
   double _scrollAccum = 0;
 
@@ -474,6 +499,7 @@ class _QuadCellState extends State<QuadCell> {
   /// selecionou e moveu; arrastar movimenta; segundo toque rápido
   /// abre grande na hora.
   DateTime? _gridLastTapUpAt;
+  Offset? _gridLastTapPos;
   Offset? _gridDownPos;
   DateTime? _gridDownAt;
   int? _gridPointer;
@@ -484,11 +510,17 @@ class _QuadCellState extends State<QuadCell> {
     _gridDownPos = event.localPosition;
     _gridDownAt = DateTime.now();
     _moveTo(event.localPosition);
+    // Build 32: segundo toque encostando dentro da janela de
+    // 600 ms e perto do primeiro abre grande na hora, no encostar
+    // (rapidez aprovada); longe dele é seleção/mouse, não abre.
     final last = _gridLastTapUpAt;
+    final lastPos = _gridLastTapPos;
     if (last != null &&
-        DateTime.now().difference(last) <
-            const Duration(milliseconds: 400)) {
+        lastPos != null &&
+        DateTime.now().difference(last) <= _gridDoubleTapWindow &&
+        (event.localPosition - lastPos).distance <= _doubleTapSlop) {
       _gridLastTapUpAt = null;
+      _gridLastTapPos = null;
       _model.focusedIndex.value = widget.index;
     }
   }
@@ -507,18 +539,57 @@ class _QuadCellState extends State<QuadCell> {
     _gridDownAt = null;
     if (down == null || at == null) return;
     final quick =
-        DateTime.now().difference(at) < const Duration(milliseconds: 400);
-    final still = (event.localPosition - down).distance < 24;
+        DateTime.now().difference(at) <= _gridTapMaxDuration;
+    final still = (event.localPosition - down).distance <= _gridTapSlop;
     if (quick && still && _model.focusedIndex.value != widget.index) {
       _gridLastTapUpAt = DateTime.now();
+      _gridLastTapPos = event.localPosition;
+    } else if (_model.focusedIndex.value != widget.index) {
+      // Arrastou ou segurou: não arma dois toques para o próximo
+      // encostar (era assim que um arrasto abria tela cheia).
+      _gridLastTapUpAt = null;
+      _gridLastTapPos = null;
     }
+  }
+
+  /// Clique do toque simples (no cursor, no modo mouse; onde
+  /// tocou, no toque direto).
+  void _clickAtTap(Offset pos) {
+    if (_mouseMode) {
+      _tapAtCursor(MouseButtons.left);
+    } else {
+      _moveTo(pos);
+      _ffi?.inputModel.tap(MouseButtons.left);
+    }
+  }
+
+  /// Dispara já o clique do toque pendente (build 32): usado quando
+  /// o gesto seguinte prova que não era dois toques — toque longe,
+  /// arrasto, segurar (clique direito) ou cancelamento. Sem isso o
+  /// clique sairia atrasado, já com o cursor em outro lugar.
+  void _flushPendingTap() {
+    _singleTapTimer?.cancel();
+    _singleTapTimer = null;
+    final pos = _pendingTapPos;
+    _pendingTapPos = null;
+    _pendingTapAt = null;
+    if (pos != null && mounted) _clickAtTap(pos);
+  }
+
+  /// Descarta o toque pendente sem clicar: dois toques (volta ao
+  /// quad) e rolagem de dois dedos, como antes.
+  void _discardPendingTap() {
+    _singleTapTimer?.cancel();
+    _singleTapTimer = null;
+    _pendingTapPos = null;
+    _pendingTapAt = null;
   }
 
   void _onPointerDown(PointerDownEvent event) {
     _pointers[event.pointer] = event.localPosition;
     if (_pointers.length == 2) {
       _longPressTimer?.cancel();
-      _singleTapTimer?.cancel();
+      _discardPendingTap();
       if (_dragging) {
         _ffi?.inputModel.tapUp(MouseButtons.left);
         _dragging = false;
@@ -531,6 +602,10 @@ class _QuadCellState extends State<QuadCell> {
     _downAt = DateTime.now();
     _dragging = false;
     _rightClicked = false;
+    // Build 32: encostou de novo com clique pendente — segura a
+    // decisão até soltar (dois toques), segurar (clique direito)
+    // ou arrastar; o timer de 450 ms não dispara no meio do gesto.
+    _singleTapTimer?.cancel();
     // Build 30: no modo mouse o cursor NÃO pula para o dedo ao
     // encostar (senão volta a selecionar onde tocou); no toque
     // direto, pula como antes.
@@ -538,6 +613,9 @@ class _QuadCellState extends State<QuadCell> {
     _longPressTimer?.cancel();
     _longPressTimer = Timer(const Duration(milliseconds: 500), () {
       if (!mounted || _dragging || _pointers.length != 1) return;
+      // Toque anterior era clique de verdade: clica antes do
+      // clique direito, na ordem em que ele tocou.
+      _flushPendingTap();
       _rightClicked = true;
       if (_mouseMode) {
         _tapAtCursor(MouseButtons.right);
@@ -584,14 +662,22 @@ class _QuadCellState extends State<QuadCell> {
       // Trackpad: arrastar só movimenta o cursor visível.
       // Segurar (clique direito) e depois arrastar vira seleção:
       // tratado abaixo quando _dragging liga pelo segurar+arrastar.
+      // Arrastar para movimentar não é segundo toque: o clique
+      // pendente sai já, com o cursor onde estava.
+      if (_pendingTapPos != null &&
+          (event.localPosition - down).distance > 24) {
+        _flushPendingTap();
+      }
       if (previous != null) {
         _moveCursorBy(event.localPosition - previous);
       }
       return;
     }
     if (!_dragging && (event.localPosition - down).distance > 10) {
+      // Mexeu: vira arrasto. O clique pendente do toque anterior
+      // sai antes do arrasto, na ordem em que ele tocou.
       _longPressTimer?.cancel();
-      _singleTapTimer?.cancel();
+      _flushPendingTap();
       _dragging = true;
       _moveTo(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
@@ -609,22 +695,34 @@ class _QuadCellState extends State<QuadCell> {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     } else if (!_rightClicked) {
-      // Toque simples na tela cheia: espera 250 ms para ver se vem o
-      // segundo toque (dois toques = voltar ao quad). Se não vier,
-      // clica onde tocou.
+      // Build 32: dois toques voltam ao quad. Conta como dois
+      // toques se o segundo encostou dentro da janela de 450 ms
+      // depois de soltar o primeiro e perto dele (72 px); soltar
+      // pode demorar um pouco sem perder o gesto. Se não vier o
+      // segundo, o clique simples sai ao fim da janela.
       final pos = event.localPosition;
-      if (_singleTapTimer?.isActive ?? false) {
-        _singleTapTimer?.cancel();
+      final pendingPos = _pendingTapPos;
+      final pendingAt = _pendingTapAt;
+      final downAt = _downAt ?? DateTime.now();
+      final isDoubleTap = pendingPos != null &&
+          pendingAt != null &&
+          downAt.difference(pendingAt) <= _doubleTapWindow &&
+          (pos - pendingPos).distance <= _doubleTapSlop;
+      if (isDoubleTap) {
+        _discardPendingTap();
         _model.focusedIndex.value = null;
       } else {
-        _singleTapTimer = Timer(const Duration(milliseconds: 250), () {
+        // Toque simples (ou longe/fora da janela): o pendente
+        // anterior clica já e este espera a janela pelo segundo
+        // toque antes de clicar.
+        _flushPendingTap();
+        _pendingTapPos = pos;
+        _pendingTapAt = DateTime.now();
+        _singleTapTimer = Timer(_doubleTapWindow, () {
           if (!mounted) return;
-          if (_mouseMode) {
-            _tapAtCursor(MouseButtons.left);
-          } else {
-            _moveTo(pos);
-            _ffi?.inputModel.tap(MouseButtons.left);
-          }
+          _pendingTapPos = null;
+          _pendingTapAt = null;
+          _clickAtTap(pos);
         });
       }
     }
@@ -640,7 +738,11 @@ class _QuadCellState extends State<QuadCell> {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     }
+    // Gesto interrompido pelo sistema: o toque já completado
+    // clica; o interrompido não vira meio dois-toques depois.
+    _flushPendingTap();
     _downPos = null;
+    _downAt = null;
     _rightClicked = false;
   }
 
