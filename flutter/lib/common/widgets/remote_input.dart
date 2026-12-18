@@ -212,6 +212,49 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // Build 32 (visual): celular EM PÉ na sessão única, dois
+    // toques alternam contain justo <-> ampliado (~2x, centrado
+    // no toque) em vez de clique duplo remoto — era a cobrança
+    // "dois toques não amplia" do teste de 18/12, e em pé a tela
+    // inteira no contain é pequena demais para clicar sem zoom.
+    // Deitado, no PC e na câmera nada muda: dois toques continuam
+    // sendo o clique duplo na tela do cliente, logo abaixo.
+    // Vale nos dois modos do celular (mouse/trackpad, o padrão, e
+    // toque direto), respeitando as mesmas proteções do clique:
+    // área bloqueada (KeyHelpTools/widgets flutuantes) não amplia
+    // nem clica, e ampliar só a partir de um toque dentro da tela
+    // remota. Já ampliado, dois toques em qualquer ponto não
+    // bloqueado voltam ao contain, para o técnico nunca ficar
+    // preso no zoom tocando na faixa fora da imagem. Toque fora
+    // da imagem sem zoom cai no comportamento atual (toque direto
+    // ignora; modo mouse clica onde o cursor está).
+    if (isMobile &&
+        !widget.isCamera &&
+        !canvasLocked &&
+        ffi.canvasModel.isMobilePortraitViewport) {
+      if (ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
+        return;
+      }
+      if (!handleTouch && shouldBlockMouseModeEvent()) {
+        return;
+      }
+      // Modo toque direto guarda o ponto em _lastPosOfDoubleTapDown
+      // (e já moveu o cursor para lá no onDoubleTapDown); modo
+      // mouse guarda em _lastTapDownPositionForMouseMode e o
+      // cursor fica onde estava — o zoom centra no dedo, sem
+      // arrastar o cursor junto e quebrar a regra do trackpad.
+      final tapPosition = handleTouch
+          ? _lastPosOfDoubleTapDown
+          : (_lastTapDownPositionForMouseMode ?? _lastPosOfDoubleTapDown);
+      if (ffi.cursorModel.isInRemoteRect(tapPosition) ||
+          ffi.canvasModel.isMobileZoomedAboveFit) {
+        if (ffi.canvasModel.toggleMobileZoom(tapPosition)) {
+          return;
+        }
+        // Zoom recusado (estilo personalizado, sem imagem, teto
+        // já atingido): mantém o clique duplo remoto abaixo.
+      }
+    }
     if (ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
       return;
     }
