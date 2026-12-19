@@ -1,6 +1,7 @@
 // Caminho no repositório: flutter/lib/mobile/pages/dvr_mobile_page.dart
 // Painel DVR do MR Acesso Remoto — grade no celular (build 21;
-// botão quad abrindo os monitores do cliente na build 32).
+// botão quad abrindo os monitores do cliente na build 32; tela
+// limpa sem cabeçalho na build 33).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -298,74 +299,17 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
         // Build 30: barra de funções igual à da sessão única e à
         // do quad, também no Painel DVR.
         bottomNavigationBar: _showBar ? _buildFunctionBar() : null,
-        body: SafeArea(
-          child: Column(
-            children: [
-              _buildHeader(),
-              Expanded(child: _buildGrid()),
-            ],
-          ),
-        ),
+        // Build 33: tela limpa ao abrir — sem cabeçalho em cima
+        // (logo, nome, "ao vivo" saíram; pedido do Rogério no
+        // teste de 19/12). A grade/tela cheia ocupa a altura toda
+        // e só a barra de funções de baixo fica. Clientes e
+        // Logar todos moram na barra de baixo (e seguem no Mais
+        // opções); a contagem "ao vivo" virou subtítulo do item
+        // Clientes no Mais opções.
+        body: SafeArea(child: _buildGrid()),
       ),
     );
   }
-
-  Widget _buildHeader() {
-    return Container(
-      color: MyTheme.hudBg,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Row(
-        children: [
-          Image.asset(
-            'assets/icon.png',
-            height: 36,
-            width: 36,
-            fit: BoxFit.contain,
-          ),
-          const SizedBox(width: 10),
-          const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'MR Acesso Remoto',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              Text(
-                'Painel DVR',
-                style: TextStyle(color: Colors.white70, fontSize: 12),
-              ),
-            ],
-          ),
-          const Spacer(),
-          Obx(
-            () => Text(
-              '${_model.connectedCount} ao vivo',
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.people, color: Colors.white70),
-            tooltip: 'Clientes',
-            onPressed: () => DvrClientsSheet.show(context, _model),
-          ),
-          // Só o ícone: com o texto "Logar todos" o cabeçalho estourava
-          // a largura do celular em pé. Como agora entra sozinho, o
-          // botão é reforço manual.
-          IconButton(
-            icon: const Icon(Icons.play_circle_fill, color: MyTheme.hudCyan),
-            tooltip: 'Logar todos',
-            onPressed: _logarTodos,
-          ),
-        ],
-      ),
-    );
-  }
-
 
   /// Quadro que a barra comanda: o de tela cheia, senão o primeiro
   /// montado/conectado da grade.
@@ -403,7 +347,8 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
   /// grade (grid_view) abre o quad com os monitores desse cliente
   /// (igual ao grid_view da sessão única); voltar à grade de
   /// clientes tem botão próprio em tela cheia (view_module), além
-  /// do X e do Mais opções.
+  /// do X e do Mais opções. Build 33: sem cabeçalho em cima, esta
+  /// barra também carrega Clientes e Logar todos.
   Widget _buildFunctionBar() {
     return Container(
       decoration: const BoxDecoration(
@@ -488,6 +433,20 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
                         a.toggleKeyboard();
                       }),
                       _barButton(Icons.mouse, 'Mouse', _showMouseSheet),
+                      // Build 33: Clientes e Logar todos desceram
+                      // do cabeçalho removido para cá (continuam
+                      // também no Mais opções). A barra rola para
+                      // o lado se não couber tudo.
+                      _barButton(
+                        Icons.people,
+                        'Clientes',
+                        () => DvrClientsSheet.show(context, _model),
+                      ),
+                      _barButton(
+                        Icons.play_circle_fill,
+                        'Logar todos',
+                        _logarTodos,
+                      ),
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: Image.asset(
@@ -630,6 +589,9 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
               leading: const Icon(Icons.people, color: Colors.white70),
               title: const Text('Clientes cadastrados',
                   style: TextStyle(color: Colors.white)),
+              // Build 33: a contagem que morava no cabeçalho.
+              subtitle: Text('${_model.connectedCount} ao vivo agora',
+                  style: const TextStyle(color: Colors.white54)),
               onTap: () {
                 Navigator.of(sheetContext).pop();
                 DvrClientsSheet.show(context, _model);
@@ -735,7 +697,9 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
         rows.add(Expanded(child: Row(children: _spaced(rowCells))));
       }
       return Padding(
-        padding: const EdgeInsets.all(6),
+        // Build 33: grade mantém o respiro de 6; cliente em tela
+        // cheia ocupa tudo, sem moldura roubando área.
+        padding: EdgeInsets.all(focusedId == null ? 6 : 0),
         child: Stack(
           children: [
             Column(children: _spaced(rows)),
