@@ -1,8 +1,8 @@
 // Caminho no repositório: flutter/lib/mobile/widgets/mr_cursor_overlay.dart
-// Cursor visível do cliente — MR Acesso Remoto (build 30).
+// Cursor visível do cliente — MR Acesso Remoto (build 30;
+// tamanho proporcional à imagem na build 33).
 // NADA com o nome do aplicativo original aparece em nenhum texto
 // visível deste arquivo.
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -24,6 +24,11 @@ import '../../models/model.dart';
 /// ponto clicado. Seta própria (vetor), branca com contorno escuro e
 /// brilho ciano: visível em tela clara e escura, sem depender da
 /// imagem de cursor que o cliente manda (que nem sempre vem).
+///
+/// Build 33: o tamanho acompanha o retângulo da imagem (antes era
+/// fixo em 26 px e no quadrado pequeno do quad ficava grandão,
+/// print do Rogério em 19/12): altura = 2,8% da largura da imagem,
+/// entre 14 (quadrado pequeno) e 22 (tela cheia) px lógicos.
 class MrCursorOverlay extends StatelessWidget {
   final FFI ffi;
 
@@ -91,7 +96,12 @@ class MrCursorOverlay extends StatelessWidget {
               return RepaintBoundary(
                 child: CustomPaint(
                   size: bodySize,
-                  painter: _MrCursorPainter(tip: local),
+                  painter: _MrCursorPainter(
+                    tip: local,
+                    // Proporcional à imagem exibida, com piso e
+                    // teto legíveis (build 33).
+                    height: (fit.width * 0.028).clamp(14.0, 22.0).toDouble(),
+                  ),
                 ),
               );
             },
@@ -106,14 +116,17 @@ class MrCursorOverlay extends StatelessWidget {
 class _MrCursorPainter extends CustomPainter {
   final Offset tip;
 
-  const _MrCursorPainter({required this.tip});
+  /// Altura da seta em px lógicos, já proporcional à imagem
+  /// (14 no quadrado pequeno, até 22 em tela cheia — build 33).
+  final double height;
+
+  const _MrCursorPainter({required this.tip, required this.height});
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Tamanho fixo em px lógicos: legível no quadrado pequeno e na
-    // tela cheia, sem crescer junto com o zoom da imagem.
-    const h = 26.0;
-    const w = 17.0;
+    final h = height;
+    // Largura na mesma proporção da seta original (17/26).
+    final w = h * 17 / 26;
     final path = Path()
       ..moveTo(tip.dx, tip.dy)
       ..lineTo(tip.dx, tip.dy + h)
@@ -125,12 +138,14 @@ class _MrCursorPainter extends CustomPainter {
       ..close();
     // Build 31: sem brilho com blur (MaskFilter a cada movimento
     // do cursor, em cada quadrado, era custo puro). Halo ciano é
-    // só um traço largo translúcido atrás da seta.
+    // só um traço largo translúcido atrás da seta. Build 33: halo,
+    // contorno e ponto da ponta acompanham o tamanho da seta
+    // (antes fixos para a seta de 26 px).
     canvas.drawPath(
       path,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 4
+        ..strokeWidth = (h * 0.15).clamp(2.0, 3.4).toDouble()
         ..strokeJoin = StrokeJoin.round
         ..color = MyTheme.hudCyan.withOpacity(0.35),
     );
@@ -139,18 +154,19 @@ class _MrCursorPainter extends CustomPainter {
       path,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
+        ..strokeWidth = (h * 0.062).clamp(1.0, 1.4).toDouble()
         ..strokeJoin = StrokeJoin.round
         ..color = const Color(0xFF0B1220),
     );
     // Ponto exato do clique na ponta.
     canvas.drawCircle(
       tip,
-      math.max(1.6, h * 0.07),
+      (h * 0.07).clamp(1.1, 1.6).toDouble(),
       Paint()..color = MyTheme.hudCyan,
     );
   }
 
   @override
-  bool shouldRepaint(_MrCursorPainter oldDelegate) => oldDelegate.tip != tip;
+  bool shouldRepaint(_MrCursorPainter oldDelegate) =>
+      oldDelegate.tip != tip || oldDelegate.height != height;
 }
