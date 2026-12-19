@@ -2,7 +2,8 @@
 // Quad dentro da sessão — MR Acesso Remoto (build 22; pool e
 // transferência entre quadrados na build 28; enquadramento justo,
 // mini-barra sobreposta e barra de funções na build 29; dois
-// toques robustos na build 32).
+// toques robustos na build 32; abrir grande instantâneo, sem tela
+// preta, e tela cheia limpa sem mini-barra na build 33).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -47,8 +48,9 @@ import 'mr_cursor_overlay.dart';
 /// tela cheia não disparar antes do segundo toque, o clique simples
 /// espera a janela de dois toques (450 ms na build 32 — era 250 ms
 /// e o segundo toque dele não entrava) — é o preço do "dois cliques
-/// volta" que ele pediu; o botão de voltar na mini-barra continua
-/// imediato.
+/// volta" que ele pediu; voltar pelo botão de grade da barra de
+/// baixo continua imediato. Build 33: tela cheia limpa, sem
+/// mini-barra — só a imagem grande e a barra de baixo.
 /// Build 29: ações que a barra de funções do quad (igual à da
 /// sessão única) dispara no quadrado selecionado/em tela cheia.
 /// A célula se registra ao montar e se desregistra ao desmontar;
@@ -114,6 +116,19 @@ class _QuadCellState extends State<QuadCell> {
   MrWarmSession? _entry;
   Timer? _clockTimer;
   Worker? _focusedWorker;
+
+  /// Build 33: último quadro conhecido, clonado. O modelo de imagem
+  /// descarta (dispose) o quadro anterior a cada quadro novo e pode
+  /// ficar nulo no meio de uma troca de foco/monitor; sem este clone
+  /// a tela cheia nascia preta esperando o próximo quadro. Com ele,
+  /// abrir grande pinta NA HORA a mesma imagem que estava no
+  /// quadrado (clone compartilha os pixels, não copia) e o quadro
+  /// ao vivo assume por cima quando chega. Só há "Conectando" se
+  /// nunca houve imagem neste quadrado.
+  ui.Image? _lastFrame;
+  ui.Image? _lastFrameSource;
+  void Function()? _frameListener;
+  ImageModel? _frameModel;
   final TextEditingController _passwordController = TextEditingController();
 
   FFI? get _ffi => _entry?.ffi;
@@ -194,7 +209,7 @@ class _QuadCellState extends State<QuadCell> {
   /// movimenta o cursor visível sem apertar botão; toque clica onde
   /// o cursor está; segurar e arrastar seleciona/arrasta. Modo
   /// toque direto: o dedo clica/arrasta onde toca (comportamento
-  /// anterior). Troca na mini-barra e na barra de funções.
+  /// anterior). Troca na barra de funções (build 33: sem mini-barra na tela cheia).
   bool _mouseMode = true;
 
   /// Última posição remota do cursor mandada por esta célula
@@ -248,6 +263,7 @@ class _QuadCellState extends State<QuadCell> {
       connToken: _siblingToken(),
     );
     _entry = entry;
+    _attachFrameListener(entry);
     entry.onFirstImageExtra = () {
       if (mounted) _applyCellPolicy();
     };
@@ -290,26 +306,22 @@ class _QuadCellState extends State<QuadCell> {
         if (text != _sessionTime.value) _sessionTime.value = text;
       }
     });
+    // Build 33: o foco NÃO dispara nada síncrono no meio da troca
+    // de lugar da célula (grade <-> tela cheia, mesma GlobalKey).
+    // Antes, revive()/refresh/áudio/qualidade rodavam dentro da
+    // notificação do focusedIndex, antes de a página remontar a
+    // célula grande: qualquer tropeço ali (FFI, buffer marcado,
+    // quadro completo a caminho) deixava a tela cheia preta, sem
+    // mini-barra nem "Conectando" — nem a célula pintava. Agora a
+    // troca de lugar pinta primeiro, com o último quadro clonado,
+    // e a política de foco roda no fim do quadro, lendo o estado
+    // final (abrir e voltar rápido não aplica política velha).
     _focusedWorker = ever<int?>(_model.focusedIndex, (index) {
-      final ffi = _ffi;
-      if (ffi == null || !mounted) return;
-      if (index == widget.index) {
-        ffi.inputModel.enterOrLeave(true);
-        entry.unmuteAudio();
-        entry.setQuality(kRemoteImageQualityBalanced);
-        // Build 31: tela cheia não nasce preta nem congelada —
-        // destrava o buffer de quadros e pede o quadro completo
-        // ao abrir (refresh sozinho não passava com o buffer
-        // marcado como não buscado).
-        entry.revive();
-      } else {
-        entry.muteAudio();
-        // Build 31: fora de foco NÃO pede qualidade baixa. O QoS
-        // do host é global e segue o pedido mais recente: os
-        // quadrados vizinhos derrubavam o bitrate da tela cheia
-        // e de tudo (imagem parada). Ver mr_session_pool.
-        if (_keyboardOpen) _closeKeyboard();
-      }
+      _captureLastFrame();
+      if (index != widget.index && _keyboardOpen) _closeKeyboard();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyFocusPolicy();
+      });
     });
   }
 
@@ -332,6 +344,10 @@ class _QuadCellState extends State<QuadCell> {
     // adota as mesmas, com imagem pronta. Quem fecha de verdade é o
     // botão de esvaziar, o "Tentar de novo" e fechar a principal.
     _entry?.onFirstImageExtra = null;
+    _detachFrameListener();
+    _lastFrame?.dispose();
+    _lastFrame = null;
+    _lastFrameSource = null;
     MrSessionPool.release(_entry);
     super.dispose();
   }
@@ -349,6 +365,97 @@ class _QuadCellState extends State<QuadCell> {
     return MrSiblingTokens.forPeer(_spec.peerId);
   }
 
+  /// Build 33: guarda o clone do quadro atual. Chamado a cada
+  /// quadro novo (listener), antes de abrir/voltar e na troca de
+  /// foco. Quadro nulo ou já descartado nunca apaga o clone bom:
+  /// é ele que garante imagem na tela grande no mesmo instante.
+  void _captureLastFrame() {
+    final image = _ffi?.imageModel.image;
+    if (image == null || identical(image, _lastFrameSource)) return;
+    try {
+      final clone = image.clone();
+      final old = _lastFrame;
+      _lastFrame = clone;
+      _lastFrameSource = image;
+      // Dispose do clone velho só depois da pintura: o pintor pode
+      // estar com ele na mão neste quadro.
+      if (old != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+      }
+    } catch (e) {
+      // Clone falhou (quadro descartado no meio): mantém o clone
+      // anterior, que continua válido. Nunca quebra a pintura.
+      debugPrint('MR quad: clone do último quadro falhou: $e');
+    }
+  }
+
+  void _attachFrameListener(MrWarmSession entry) {
+    _detachFrameListener();
+    final ffi = entry.ffi;
+    if (ffi == null) return;
+    _frameListener = _captureLastFrame;
+    _frameModel = ffi.imageModel;
+    _frameModel!.addListener(_frameListener!);
+    _captureLastFrame();
+  }
+
+  void _detachFrameListener() {
+    final listener = _frameListener;
+    _frameListener = null;
+    // Remove do modelo certo mesmo se a sessão já trocou/saiu.
+    if (listener != null) _frameModel?.removeListener(listener);
+    _frameModel = null;
+  }
+
+  /// Build 33: abre grande reusando sessão e imagem do quadrado —
+  /// sem reconectar, sem refresh, sem esperar quadro novo. O clone
+  /// é capturado ANTES de mudar o foco, para o primeiro quadro da
+  /// tela cheia já nascer com a imagem do quadrado.
+  void _openFullscreen() {
+    _captureLastFrame();
+    _model.selectedIndex.value = widget.index;
+    _model.focusedIndex.value = widget.index;
+  }
+
+  /// Dois toques na tela cheia voltam ao quad pelo mesmo caminho:
+  /// clone capturado antes, grade pinta a imagem na hora.
+  void _closeFullscreen() {
+    _captureLastFrame();
+    _model.focusedIndex.value = null;
+  }
+
+  /// Política de foco, só depois de a célula pintar no lugar novo
+  /// (build 33). Tela que estava ao vivo no quadrado NÃO recebe
+  /// revive/refresh ao abrir: pedir quadro completo à toa era o
+  /// que segurava/apagava a imagem na abertura. Revive só se o
+  /// último quadro está velho de verdade (stream travado), igual
+  /// ao vigia do pool. Qualidade: só o foco pede equilibrada
+  /// (build 31: vizinho nunca pede baixa — QoS global do host).
+  void _applyFocusPolicy() {
+    final entry = _entry;
+    final ffi = _ffi;
+    if (entry == null || ffi == null || !mounted) return;
+    try {
+      if (_focused) {
+        ffi.inputModel.enterOrLeave(true);
+        entry.unmuteAudio();
+        entry.setQuality(kRemoteImageQualityBalanced);
+        final last = ffi.imageModel.lastFrameAt ?? _firstImageAt;
+        if (last == null ||
+            DateTime.now().difference(last) >
+                const Duration(milliseconds: 1500)) {
+          entry.revive();
+        }
+      } else {
+        entry.muteAudio();
+      }
+    } catch (e) {
+      // Foco nunca pode derrubar a pintura: registra e segue com a
+      // imagem que já está na tela.
+      debugPrint('MR quad: política de foco falhou: $e');
+    }
+  }
+
   void _applyCellPolicy() {
     final entry = _entry;
     if (entry == null) return;
@@ -357,7 +464,14 @@ class _QuadCellState extends State<QuadCell> {
     // QoS global do host — ver mr_session_pool.setQuality).
     if (_focused) {
       entry.setQuality(kRemoteImageQualityBalanced);
-      entry.revive();
+      // Build 33: primeira imagem acabou de chegar — revive só se
+      // o quadro já nasceu velho (ver _applyFocusPolicy).
+      final last = _ffi?.imageModel.lastFrameAt ?? _firstImageAt;
+      if (last == null ||
+          DateTime.now().difference(last) >
+              const Duration(milliseconds: 1500)) {
+        entry.revive();
+      }
     } else {
       entry.muteAudio();
     }
@@ -521,7 +635,7 @@ class _QuadCellState extends State<QuadCell> {
         (event.localPosition - lastPos).distance <= _doubleTapSlop) {
       _gridLastTapUpAt = null;
       _gridLastTapPos = null;
-      _model.focusedIndex.value = widget.index;
+      _openFullscreen();
     }
   }
 
@@ -710,7 +824,7 @@ class _QuadCellState extends State<QuadCell> {
           (pos - pendingPos).distance <= _doubleTapSlop;
       if (isDoubleTap) {
         _discardPendingTap();
-        _model.focusedIndex.value = null;
+        _closeFullscreen();
       } else {
         // Toque simples (ou longe/fora da janela): o pendente
         // anterior clica já e este espera a janela pelo segundo
@@ -755,7 +869,7 @@ class _QuadCellState extends State<QuadCell> {
   /// pequeno não serve) e então mostra o teclado.
   void _toggleKeyboardFromBar() {
     if (!_focused) {
-      _model.focusedIndex.value = widget.index;
+      _openFullscreen();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_keyboardOpen) _toggleKeyboard();
       });
@@ -818,18 +932,25 @@ class _QuadCellState extends State<QuadCell> {
     return Obx(() {
       final focused = _focused;
       final selected = _selected;
+      // Build 33: tela cheia LIMPA — sem mini-barra (nome, relógio
+      // e ícones somem), sem borda e sem canto arredondado; só a
+      // imagem grande e a barra de funções de baixo da página
+      // (1/2/3, grade, teclado, mouse). A mini-barra fica só na
+      // grade, identificando qual cliente/tela é cada quadrado.
+      if (focused) {
+        return Container(
+          color: MyTheme.hudPanel,
+          child: _buildBody(true),
+        );
+      }
       return Container(
         decoration: BoxDecoration(
           // Build 29: fundo HUD, não preto — as faixas laterais do
           // contain justo viram moldura do painel.
           color: MyTheme.hudPanel,
           border: Border.all(
-            color: focused
-                ? const Color(0xFF8B5CF6) // violeta: tela cheia
-                : selected
-                    ? MyTheme.hudCyan
-                    : MyTheme.hudBorderCyan,
-            width: focused || selected ? 2.0 : 1.0,
+            color: selected ? MyTheme.hudCyan : MyTheme.hudBorderCyan,
+            width: selected ? 2.0 : 1.0,
           ),
           borderRadius: BorderRadius.circular(6),
         ),
@@ -838,15 +959,15 @@ class _QuadCellState extends State<QuadCell> {
           child: Stack(
             children: [
               // Build 29: a imagem ocupa o quadrado inteiro; a
-              // mini-barra flutua por cima (translúcida) em vez de
-              // roubar ~40 px de altura de cada linha do quad —
-              // em deitado isso era quase 1/3 da altura da tela.
-              Positioned.fill(child: _buildBody(focused)),
+              // mini-barra flutua por cima em vez de roubar ~40 px
+              // de altura de cada linha do quad — em deitado isso
+              // era quase 1/3 da altura da tela.
+              Positioned.fill(child: _buildBody(false)),
               Positioned(
                 top: 0,
                 left: 0,
                 right: 0,
-                child: _buildMiniBar(focused),
+                child: _buildMiniBar(),
               ),
             ],
           ),
@@ -894,7 +1015,12 @@ class _QuadCellState extends State<QuadCell> {
     });
   }
 
-  Widget _buildMiniBar(bool focused) {
+  /// Mini-barra SÓ da grade (build 33): identifica o quadrado
+  /// (cliente/monitor, estado, tempo) e guarda trocar tela, tela
+  /// cheia, transferir e esvaziar. Na tela cheia ela não existe —
+  /// voltar é dois toques ou o botão de grade da barra de baixo;
+  /// teclado/mouse/transferir moram na barra de baixo.
+  Widget _buildMiniBar() {
     return Container(
       // Build 31: barra sólida (sem translucidez sobre a imagem:
       // véu na faixa de cima e mistura alfa a cada quadro).
@@ -902,12 +1028,6 @@ class _QuadCellState extends State<QuadCell> {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
         children: [
-          if (focused)
-            _miniBarButton(
-              Icons.arrow_back,
-              'Voltar ao quad',
-              () => _model.focusedIndex.value = null,
-            ),
           _buildStatusDot(),
           const SizedBox(width: 6),
           Expanded(
@@ -927,28 +1047,16 @@ class _QuadCellState extends State<QuadCell> {
                   _sessionTime.value,
                   style: TextStyle(color: Colors.grey[400], fontSize: 12),
                 )),
-          if (focused) ...[
-            _miniBarButton(
-              _mouseMode ? Icons.mouse : Icons.touch_app,
-              _mouseMode
-                  ? 'Mouse — tocar para toque direto'
-                  : 'Toque direto — tocar para mouse',
-              () => setState(() => _mouseMode = !_mouseMode),
-            ),
-            _miniBarButton(Icons.keyboard, 'Teclado', _toggleKeyboard),
-          ]
-          else ...[
-            _miniBarButton(
-              Icons.swap_horiz,
-              'Trocar tela',
-              widget.onChangeSlot,
-            ),
-            _miniBarButton(
-              Icons.fullscreen,
-              'Tela cheia',
-              () => _model.focusedIndex.value = widget.index,
-            ),
-          ],
+          _miniBarButton(
+            Icons.swap_horiz,
+            'Trocar tela',
+            widget.onChangeSlot,
+          ),
+          _miniBarButton(
+            Icons.fullscreen,
+            'Tela cheia',
+            _openFullscreen,
+          ),
           _miniBarButton(
             Icons.drive_folder_upload,
             'Transferir pasta/arquivo',
@@ -994,7 +1102,7 @@ class _QuadCellState extends State<QuadCell> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              _buildImage(focused),
+              _buildImage(focused, constraints.biggest),
               // Build 30: cursor do cliente sempre visível.
               if (_ffi != null)
                 Positioned.fill(
@@ -1012,14 +1120,19 @@ class _QuadCellState extends State<QuadCell> {
               // por cima, parecendo seleção) e nunca bloqueando o
               // toque (stream: IgnorePointer dentro do
               // AnimatedBuilder que escuta a chegada da imagem).
-              if (_ffi == null)
+              // Build 33: "Conectando" SÓ se nunca houve imagem.
+              // Se o quadro ao vivo sumir no meio da troca de foco,
+              // o último quadro clonado continua pintado por baixo
+              // (ver _buildImage) — nada de tela preta nem véu.
+              if (_ffi == null && _lastFrame == null)
                 IgnorePointer(child: _buildConnectingOverlay())
-              else
+              else if (_ffi != null)
                 AnimatedBuilder(
                   animation: _ffi!.imageModel,
-                  builder: (context, _) => _ffi!.imageModel.image == null
-                      ? IgnorePointer(child: _buildConnectingOverlay())
-                      : const SizedBox.shrink(),
+                  builder: (context, _) =>
+                      _ffi!.imageModel.image == null && _lastFrame == null
+                          ? IgnorePointer(child: _buildConnectingOverlay())
+                          : const SizedBox.shrink(),
                 ),
               // Build 28: progresso/erro da transferência dentro do
               // próprio quadrado, sem diálogo por cima do quad.
@@ -1037,17 +1150,36 @@ class _QuadCellState extends State<QuadCell> {
     );
   }
 
-  Widget _buildImage(bool focused) {
+  Widget _buildImage(bool focused, Size bodySize) {
     final ffi = _ffi;
-    if (ffi == null) return Container(color: MyTheme.hudPanel);
+    if (ffi == null) {
+      // Sem sessão mas com último quadro: pinta o clone, nunca preto.
+      return CustomPaint(
+        painter: _QuadImagePainter(image: _lastFrame, framed: !focused),
+        size: bodySize,
+        willChange: true,
+      );
+    }
     // Build 31: fronteira de repintura própria — o quadro novo da
     // imagem não repinta mini-barra/relógio/status, e vice-versa.
+    // Build 33: a chave da fronteira muda com o foco. Ao trocar de
+    // lugar (quadrado <-> tela cheia) nasce camada nova e a pintura
+    // é refeita no tamanho novo, em vez de reaproveitar a camada do
+    // tamanho antigo (que deixava a área grande preta). Remonta só
+    // a fronteira/pintor — sessão, estado e toque não são tocados.
+    // O pintor recebe o tamanho REAL do corpo (não Size.infinite) e
+    // a imagem ao vivo OU o último quadro clonado: abrir grande
+    // mostra a imagem do quadrado no mesmo instante.
     final image = RepaintBoundary(
+      key: ValueKey<bool>(focused),
       child: AnimatedBuilder(
         animation: ffi.imageModel,
         builder: (context, _) => CustomPaint(
-          painter: _QuadImagePainter(image: ffi.imageModel.image),
-          size: Size.infinite,
+          painter: _QuadImagePainter(
+            image: ffi.imageModel.image ?? _lastFrame,
+            framed: !focused,
+          ),
+          size: bodySize,
           willChange: true,
         ),
       ),
@@ -1202,12 +1334,20 @@ class _QuadCellState extends State<QuadCell> {
 class _QuadImagePainter extends CustomPainter {
   final ui.Image? image;
 
-  _QuadImagePainter({required this.image});
+  /// Moldura ciano só na grade; na tela cheia a tela é limpa.
+  final bool framed;
+
+  _QuadImagePainter({required this.image, this.framed = true});
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Build 33: fundo HUD sempre pintado primeiro — este pintor
+    // nunca entrega preto puro, nem sem imagem nem com tamanho
+    // estranho na troca de lugar.
+    if (size.isEmpty) return;
+    canvas.drawRect(Offset.zero & size, Paint()..color = MyTheme.hudPanel);
     final img = image;
-    if (img == null || size.isEmpty) return;
+    if (img == null) return;
     final scale = math.min(size.width / img.width, size.height / img.height);
     final w = img.width * scale;
     final h = img.height * scale;
@@ -1225,7 +1365,8 @@ class _QuadImagePainter extends CustomPainter {
         ..filterQuality =
             scale < 1 ? FilterQuality.medium : FilterQuality.high,
     );
-    // Moldura HUD em volta da imagem enquadrada.
+    if (!framed) return;
+    // Moldura HUD em volta da imagem enquadrada (só na grade).
     canvas.drawRRect(
       RRect.fromRectAndRadius(dst.deflate(0.75), const Radius.circular(4)),
       Paint()
@@ -1237,5 +1378,5 @@ class _QuadImagePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_QuadImagePainter oldDelegate) =>
-      oldDelegate.image != image;
+      oldDelegate.image != image || oldDelegate.framed != framed;
 }
