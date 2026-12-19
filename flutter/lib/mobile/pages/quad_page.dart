@@ -1,7 +1,8 @@
 // Caminho no repositório: flutter/lib/mobile/pages/quad_page.dart
 // Quad dentro da sessão — MR Acesso Remoto (build 22; abertura em
 // paralelo e transferência entre quadrados na build 28; deitado
-// forçado + barra de funções igual à da sessão única na build 29).
+// forçado + barra de funções igual à da sessão única na build 29;
+// tela cheia limpa e destaque do monitor atual na build 33).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -191,11 +192,12 @@ class _QuadPageState extends State<QuadPage> {
                         ),
                       ),
                       if (focused != null)
+                        // Build 33: tela cheia limpa — sem o
+                        // respiro de 6 da grade; o quadrado aberto
+                        // grande ocupa a área toda e só a barra de
+                        // baixo fica. A grade mantém o respiro.
                         Positioned.fill(
-                          child: Padding(
-                            padding: const EdgeInsets.all(6),
-                            child: _buildSlot(focused, fullscreen: true),
-                          ),
+                          child: _buildSlot(focused, fullscreen: true),
                         ),
                     ],
                   );
@@ -216,26 +218,34 @@ class _QuadPageState extends State<QuadPage> {
   QuadCellActions? get _barActions => _cellActions[_barIndex];
 
   /// Trocar tela 1/2/3 da barra: coloca o monitor escolhido do
-  /// cliente da sessão principal no quadrado comandado (mesma regra
-  /// de duplicidade da folha "Trocar tela").
+  /// cliente do quadrado comandado (o aberto grande, ou o
+  /// selecionado na grade) nesse quadrado — o quad escolhe
+  /// cliente/tela e a barra navega nas telas daquele cliente
+  /// (mesma regra de duplicidade da folha "Trocar tela").
+  /// Build 33: antes mirava sempre o cliente de onde o quad foi
+  /// aberto; se o quadrado comandado era de outro cliente
+  /// (colocado pelo "Trocar tela"), apertar 1/2/3 trocava o
+  /// cliente do quadrado em vez de navegar nos monitores dele.
+  /// Quadrado vazio (tela virtual) continua caindo para o
+  /// cliente de origem.
   void _switchMonitor(int monitor) {
     final index = _barIndex;
+    final atual = _model.slots[index];
+    final peerId = atual?.peerId ?? widget.peerId;
+    final peerName = atual?.peerName ?? widget.peerName;
     // Build 30: nada de armadilha. Tocar no monitor que já está
     // neste quadrado não remonta a célula (antes remontava e a
     // tela cheia nascia preta reconectando); tocar num monitor que
     // já está em outro quadrado abre AQUELE quadrado em tela cheia,
     // em vez de travar com aviso.
-    final atual = _model.slots[index];
-    if (atual != null &&
-        atual.peerId == widget.peerId &&
-        atual.displayIndex == monitor) {
+    if (atual != null && atual.displayIndex == monitor) {
       _model.focusedIndex.value = index;
       return;
     }
     final outro = _model.slots.asMap().entries.where((e) =>
         e.key != index &&
         e.value != null &&
-        e.value!.peerId == widget.peerId &&
+        e.value!.peerId == peerId &&
         e.value!.displayIndex == monitor);
     if (outro.isNotEmpty) {
       _model.selectedIndex.value = outro.first.key;
@@ -247,8 +257,8 @@ class _QuadPageState extends State<QuadPage> {
     _model.setSlot(
       index,
       QuadSlotSpec(
-        peerId: widget.peerId,
-        peerName: widget.peerName,
+        peerId: peerId,
+        peerName: peerName,
         displayIndex: monitor,
       ),
     );
@@ -269,7 +279,9 @@ class _QuadPageState extends State<QuadPage> {
   /// 1/2/3, quad, teclado, mouse, águia, mais opções e recolher.
   /// Teclado/mouse/mais agem no quadrado selecionado (ou no de tela
   /// cheia). Conversa da sessão principal não entra aqui: ela é da
-  /// sessão de baixo e volta ao fechar o quad.
+  /// sessão de baixo e volta ao fechar o quad. Build 33: os
+  /// monitores 1/2/3 são os do cliente do quadrado comandado, com
+  /// o atual destacado.
   Widget _buildFunctionBar() {
     return Container(
       decoration: const BoxDecoration(
@@ -282,7 +294,19 @@ class _QuadPageState extends State<QuadPage> {
         color: MyTheme.hudPanel,
         child: Obx(() {
           final focused = _model.focusedIndex.value;
-          final monitors = widget.displayCount < 1 ? 1 : widget.displayCount;
+          // Build 33: os botões 1/2/3 são os monitores do cliente
+          // do quadrado comandado (aberto grande ou selecionado),
+          // com o monitor atual destacado — igual à barra do
+          // painel DVR. Para o cliente de origem sabemos quantos
+          // monitores ele tem; para outro cliente colocado pelo
+          // "Trocar tela" mostramos até 4, igual à folha dele.
+          final barSlot = _model.slots[_barIndex];
+          final doClienteDeOrigem =
+              barSlot == null || barSlot.peerId == widget.peerId;
+          final monitors = doClienteDeOrigem
+              ? (widget.displayCount < 1 ? 1 : widget.displayCount)
+              : 4;
+          final currentMonitor = barSlot?.displayIndex;
           return Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -297,24 +321,39 @@ class _QuadPageState extends State<QuadPage> {
                       Navigator.of(context).pop();
                     }
                   }),
-                  // Monitores 1/2/3... do cliente atual.
+                  // Monitores 1/2/3... do cliente do quadrado
+                  // comandado, com o atual destacado em ciano
+                  // (build 33; antes nenhum se destacava e não
+                  // dava para saber qual tela estava aberta).
                   for (var i = 0; i < monitors && i < 4; i++)
-                    InkWell(
-                      onTap: () => _switchMonitor(i),
-                      child: Container(
-                        width: 34,
-                        height: 34,
-                        margin: const EdgeInsets.symmetric(horizontal: 2),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: MyTheme.hudBorderCyan),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Center(
-                          child: Text(
-                            '${i + 1}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
+                    Tooltip(
+                      message: i == currentMonitor
+                          ? 'Monitor ${i + 1} — aberto agora'
+                          : 'Monitor ${i + 1}',
+                      child: InkWell(
+                        onTap: () => _switchMonitor(i),
+                        child: Container(
+                          width: 34,
+                          height: 34,
+                          margin: const EdgeInsets.symmetric(horizontal: 2),
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: i == currentMonitor
+                                  ? MyTheme.hudCyan
+                                  : MyTheme.hudBorderCyan,
+                              width: i == currentMonitor ? 2 : 1,
+                            ),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Center(
+                            child: Text(
+                              '${i + 1}',
+                              style: TextStyle(
+                                color: i == currentMonitor
+                                    ? MyTheme.hudCyan
+                                    : Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ),
