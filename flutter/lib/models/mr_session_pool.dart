@@ -429,6 +429,22 @@ class MrWarmSession {
     final ffi = _ffi;
     if (ffi == null || _closed) return;
     if (status.value != DvrCellStatus.connected) return;
+    // Build 33: revive leve NÃO mexe em stream vivo. Abrir em tela
+    // cheia chamava revive() incondicional numa tela que estava ao
+    // vivo no quadrado: releaseNextFrame + quadro completo no meio
+    // da troca de lugar seguravam/apagavam a imagem e a tela grande
+    // ficava preta "carregando". Quadro recente (< 1,2 s) é prova
+    // de stream vivo — abrir grande é só mostrar maior, sem tocar
+    // na sessão. Quem chama por travamento (vigia >= 3 s, adoção
+    // > 1,5 s) continua revivendo; o modo forte sempre revive.
+    if (!hard) {
+      final last = _lastFrameAt ?? ffi.imageModel.lastFrameAt ?? firstImageAt;
+      if (last != null &&
+          DateTime.now().difference(last) <
+              const Duration(milliseconds: 1200)) {
+        return;
+      }
+    }
     _lastReviveAt = DateTime.now();
     debugPrint(
         'MR pool: revivendo stream $peerId monitor ${displayIndex + 1} hard=$hard');
