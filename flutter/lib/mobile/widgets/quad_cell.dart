@@ -3,7 +3,10 @@
 // transferência entre quadrados na build 28; enquadramento justo,
 // mini-barra sobreposta e barra de funções na build 29; dois
 // toques robustos na build 32; abrir grande instantâneo, sem tela
-// preta, e tela cheia limpa sem mini-barra na build 33).
+// preta, e tela cheia limpa sem mini-barra na build 33; leveza na
+// build 34: clone do último quadro com respiro de 300 ms, modo de
+// desempenho por foco/visibilidade, quadrado escondido estático e
+// filtro leve na grade).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -127,6 +130,17 @@ class _QuadCellState extends State<QuadCell> {
   /// nunca houve imagem neste quadrado.
   ui.Image? _lastFrame;
   ui.Image? _lastFrameSource;
+
+  /// Build 34: respiro do clone. Clonar a cada quadro (até 30/s em
+  /// cada quadrado) era custo puro: o clone só serve de reserva
+  /// para abrir/voltar sem preto. No listener ele renova no máximo
+  /// a cada 300 ms; abrir, voltar e trocar o foco forçam a captura
+  /// na hora (force), então a reserva nunca está velha justamente
+  /// na troca de lugar. Se o fluxo parar logo depois de um clone
+  /// pulado, a reserva fica no máximo 300 ms atrás do ao vivo —
+  /// que continua pintado por cima de qualquer jeito.
+  static const Duration _cloneThrottle = Duration(milliseconds: 300);
+  DateTime? _lastCloneAt;
   void Function()? _frameListener;
   ImageModel? _frameModel;
   final TextEditingController _passwordController = TextEditingController();
@@ -250,6 +264,17 @@ class _QuadCellState extends State<QuadCell> {
   QuadModel get _model => widget.model;
   QuadSlotSpec get _spec => widget.spec;
   bool get _focused => _model.focusedIndex.value == widget.index;
+
+  /// Build 34: outro quadrado está em tela cheia e este está
+  /// escondido atrás dela (grade em Offstage na página). Escondido
+  /// não reconstrói a cada quadro nem desenha cursor: pinta o
+  /// último quadro parado e a sessão decodifica devagar
+  /// (setPerfMode). Na grade sem ninguém em tela cheia ele está
+  /// visível; em tela cheia, focado.
+  bool get _hidden {
+    final focused = _model.focusedIndex.value;
+    return focused != null && focused != widget.index;
+  }
   bool get _selected => _model.selectedIndex.value == widget.index;
 
   @override
@@ -264,6 +289,10 @@ class _QuadCellState extends State<QuadCell> {
     );
     _entry = entry;
     _attachFrameListener(entry);
+    // Build 34: modo de desempenho já ao montar (focado, grade ou
+    // escondido, conforme o estado atual do quad) — a sessão pode
+    // vir aquecida do pool em outro ritmo.
+    _applyPerfMode();
     entry.onFirstImageExtra = () {
       if (mounted) _applyCellPolicy();
     };
@@ -317,7 +346,10 @@ class _QuadCellState extends State<QuadCell> {
     // e a política de foco roda no fim do quadro, lendo o estado
     // final (abrir e voltar rápido não aplica política velha).
     _focusedWorker = ever<int?>(_model.focusedIndex, (index) {
-      _captureLastFrame();
+      // Build 34: troca de foco força o clone (sem o respiro de
+      // 300 ms) em TODOS os quadrados: quem abre, quem volta e
+      // quem fica escondido guardam o quadro exato deste instante.
+      _captureLastFrame(force: true);
       if (index != widget.index && _keyboardOpen) _closeKeyboard();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _applyFocusPolicy();
@@ -365,18 +397,30 @@ class _QuadCellState extends State<QuadCell> {
     return MrSiblingTokens.forPeer(_spec.peerId);
   }
 
-  /// Build 33: guarda o clone do quadro atual. Chamado a cada
-  /// quadro novo (listener), antes de abrir/voltar e na troca de
-  /// foco. Quadro nulo ou já descartado nunca apaga o clone bom:
-  /// é ele que garante imagem na tela grande no mesmo instante.
-  void _captureLastFrame() {
+  /// Build 33: guarda o clone do quadro atual. Build 34: no
+  /// listener (quadro novo) só renova a cada 300 ms; com
+  /// [force] captura na hora — abrir grande, voltar ao quad,
+  /// trocar o foco e montar. Quadro nulo ou já descartado nunca
+  /// apaga o clone bom: é ele que garante imagem na tela grande
+  /// no mesmo instante.
+  void _captureLastFrame({bool force = false}) {
     final image = _ffi?.imageModel.image;
     if (image == null || identical(image, _lastFrameSource)) return;
+    final now = DateTime.now();
+    final lastCloneAt = _lastCloneAt;
+    if (!force &&
+        lastCloneAt != null &&
+        now.difference(lastCloneAt) < _cloneThrottle) {
+      return;
+    }
     try {
       final clone = image.clone();
       final old = _lastFrame;
       _lastFrame = clone;
       _lastFrameSource = image;
+      // Só marca o respiro depois de clonar: se o clone falhar, o
+      // próximo quadro tenta de novo sem esperar 300 ms.
+      _lastCloneAt = now;
       // Dispose do clone velho só depois da pintura: o pintor pode
       // estar com ele na mão neste quadro.
       if (old != null) {
@@ -393,10 +437,13 @@ class _QuadCellState extends State<QuadCell> {
     _detachFrameListener();
     final ffi = entry.ffi;
     if (ffi == null) return;
-    _frameListener = _captureLastFrame;
+    // Build 34: listener com respiro de 300 ms (ver _cloneThrottle).
+    _frameListener = () => _captureLastFrame();
     _frameModel = ffi.imageModel;
     _frameModel!.addListener(_frameListener!);
-    _captureLastFrame();
+    // Ao montar/adotar, captura forçada: a reserva já nasce com a
+    // imagem que a sessão aquecida tinha.
+    _captureLastFrame(force: true);
   }
 
   void _detachFrameListener() {
@@ -412,7 +459,7 @@ class _QuadCellState extends State<QuadCell> {
   /// é capturado ANTES de mudar o foco, para o primeiro quadro da
   /// tela cheia já nascer com a imagem do quadrado.
   void _openFullscreen() {
-    _captureLastFrame();
+    _captureLastFrame(force: true);
     _model.selectedIndex.value = widget.index;
     _model.focusedIndex.value = widget.index;
   }
@@ -420,8 +467,30 @@ class _QuadCellState extends State<QuadCell> {
   /// Dois toques na tela cheia voltam ao quad pelo mesmo caminho:
   /// clone capturado antes, grade pinta a imagem na hora.
   void _closeFullscreen() {
-    _captureLastFrame();
+    _captureLastFrame(force: true);
     _model.focusedIndex.value = null;
+  }
+
+  /// Build 34: ritmo de decodificação conforme o lugar do
+  /// quadrado (contrato com o pool): em tela cheia, sem freio;
+  /// na grade visível, respiro curto; escondido atrás da tela
+  /// cheia de outro quadrado, respiro longo. Chamado ao montar e
+  /// na política de foco (fim do quadro, lendo o estado final).
+  /// Nunca derruba a pintura: erro aqui só registra.
+  void _applyPerfMode() {
+    final entry = _entry;
+    if (entry == null) return;
+    try {
+      if (_focused) {
+        entry.setPerfMode(focused: true, visible: true);
+      } else if (_hidden) {
+        entry.setPerfMode(focused: false, visible: false);
+      } else {
+        entry.setPerfMode(focused: false, visible: true);
+      }
+    } catch (e) {
+      debugPrint('MR quad: modo de desempenho falhou: $e');
+    }
   }
 
   /// Política de foco, só depois de a célula pintar no lugar novo
@@ -433,8 +502,12 @@ class _QuadCellState extends State<QuadCell> {
   /// (build 31: vizinho nunca pede baixa — QoS global do host).
   void _applyFocusPolicy() {
     final entry = _entry;
+    if (entry == null || !mounted) return;
+    // Build 34: o ritmo vale mesmo se a sessão ainda não tem FFI
+    // (conectando); por isso antes do corte por ffi nulo.
+    _applyPerfMode();
     final ffi = _ffi;
-    if (entry == null || ffi == null || !mounted) return;
+    if (ffi == null) return;
     try {
       if (_focused) {
         ffi.inputModel.enterOrLeave(true);
@@ -1077,6 +1150,10 @@ class _QuadCellState extends State<QuadCell> {
   }
 
   Widget _buildBody(bool focused) {
+    // Build 34: escondido = outro quadrado em tela cheia. O build
+    // de cima já escuta o focusedIndex, então este valor está
+    // sempre fresco quando o foco muda.
+    final hidden = _hidden;
     return LayoutBuilder(
       builder: (context, constraints) {
         _bodySize = constraints.biggest;
@@ -1102,9 +1179,11 @@ class _QuadCellState extends State<QuadCell> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              _buildImage(focused, constraints.biggest),
+              _buildImage(focused, constraints.biggest, hidden: hidden),
               // Build 30: cursor do cliente sempre visível.
-              if (_ffi != null)
+              // Build 34: escondido não tem cursor reconstruindo a
+              // cada quadro — ele volta ao reaparecer na grade.
+              if (_ffi != null && !hidden)
                 Positioned.fill(
                   child: MrCursorOverlay(
                     ffi: _ffi!,
@@ -1124,9 +1203,16 @@ class _QuadCellState extends State<QuadCell> {
               // Se o quadro ao vivo sumir no meio da troca de foco,
               // o último quadro clonado continua pintado por baixo
               // (ver _buildImage) — nada de tela preta nem véu.
-              if (_ffi == null && _lastFrame == null)
+              // Build 34: escondido sem imagem mostra o aviso
+              // parado (sem AnimatedBuilder escutando quadro);
+              // com último quadro, só o quadro estático, sem véu.
+              if (hidden &&
+                  _lastFrame == null &&
+                  _ffi?.imageModel.image == null)
                 IgnorePointer(child: _buildConnectingOverlay())
-              else if (_ffi != null)
+              else if (!hidden && _ffi == null && _lastFrame == null)
+                IgnorePointer(child: _buildConnectingOverlay())
+              else if (!hidden && _ffi != null)
                 AnimatedBuilder(
                   animation: _ffi!.imageModel,
                   builder: (context, _) =>
@@ -1150,12 +1236,37 @@ class _QuadCellState extends State<QuadCell> {
     );
   }
 
-  Widget _buildImage(bool focused, Size bodySize) {
+  Widget _buildImage(bool focused, Size bodySize,
+      {required bool hidden}) {
+    if (hidden) {
+      // Build 34: quadrado escondido atrás da tela cheia de outro
+      // pinta o último quadro PARADO — sem AnimatedBuilder
+      // reconstruindo a cada quadro decodificado, sem cursor e
+      // sem toque (a grade está em Offstage na página). A captura
+      // forçada aqui garante o clone exato do instante em que ele
+      // sumiu, mesmo se o aviso de foco chegar depois da pintura;
+      // reconstruir escondido é raro (só foco/status), então o
+      // clone aqui não pesa. Mesma chave da grade: ao voltar, a
+      // fronteira e a camada são reaproveitadas e o ao vivo assume.
+      _captureLastFrame(force: true);
+      return RepaintBoundary(
+        key: const ValueKey<bool>(false),
+        child: CustomPaint(
+          painter: _QuadImagePainter(
+            image: _lastFrame ?? _ffi?.imageModel.image,
+            framed: true,
+          ),
+          size: bodySize,
+          willChange: false,
+        ),
+      );
+    }
     final ffi = _ffi;
     if (ffi == null) {
       // Sem sessão mas com último quadro: pinta o clone, nunca preto.
       return CustomPaint(
-        painter: _QuadImagePainter(image: _lastFrame, framed: !focused),
+        painter: _QuadImagePainter(
+            image: _lastFrame, framed: !focused, fullscreen: focused),
         size: bodySize,
         willChange: true,
       );
@@ -1178,6 +1289,7 @@ class _QuadCellState extends State<QuadCell> {
           painter: _QuadImagePainter(
             image: ffi.imageModel.image ?? _lastFrame,
             framed: !focused,
+            fullscreen: focused,
           ),
           size: bodySize,
           willChange: true,
@@ -1337,7 +1449,14 @@ class _QuadImagePainter extends CustomPainter {
   /// Moldura ciano só na grade; na tela cheia a tela é limpa.
   final bool framed;
 
-  _QuadImagePainter({required this.image, this.framed = true});
+  /// Build 34: tela cheia reduz com medium (mipmaps, nítido);
+  /// quadrado da grade reduz com low (bem mais leve em 4 telas ao
+  /// mesmo tempo; o quadrado é pequeno e a nitidez fina só importa
+  /// ao abrir grande). Ampliar mantém high nos dois.
+  final bool fullscreen;
+
+  _QuadImagePainter(
+      {required this.image, this.framed = true, this.fullscreen = false});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1357,13 +1476,14 @@ class _QuadImagePainter extends CustomPainter {
       img,
       src,
       dst,
-      // Build 31: reduzir (1920 -> quadrado) com medium (mipmaps)
-      // é nítido e muito mais leve que high (bicúbico a cada quadro,
-      // em 4 quadrados ao mesmo tempo = pesado e fosco). Ampliar
-      // mantém high.
+      // Build 31: high (bicúbico a cada quadro) só ao ampliar.
+      // Build 34: reduzir na grade com low; na tela cheia, medium
+      // (mipmaps) mantém o texto do cliente legível sem o custo
+      // do bicúbico em tela grande a cada quadro.
       Paint()
-        ..filterQuality =
-            scale < 1 ? FilterQuality.medium : FilterQuality.high,
+        ..filterQuality = scale >= 1
+            ? FilterQuality.high
+            : (fullscreen ? FilterQuality.medium : FilterQuality.low),
     );
     if (!framed) return;
     // Moldura HUD em volta da imagem enquadrada (só na grade).
@@ -1378,5 +1498,7 @@ class _QuadImagePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_QuadImagePainter oldDelegate) =>
-      oldDelegate.image != image || oldDelegate.framed != framed;
+      oldDelegate.image != image ||
+      oldDelegate.framed != framed ||
+      oldDelegate.fullscreen != fullscreen;
 }
