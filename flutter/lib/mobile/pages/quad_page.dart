@@ -2,7 +2,8 @@
 // Quad dentro da sessão — MR Acesso Remoto (build 22; abertura em
 // paralelo e transferência entre quadrados na build 28; deitado
 // forçado + barra de funções igual à da sessão única na build 29;
-// tela cheia limpa e destaque do monitor atual na build 33).
+// tela cheia limpa e destaque do monitor atual na build 33; grade
+// escondida sem relógio de animação na build 34).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -178,16 +179,25 @@ class _QuadPageState extends State<QuadPage> {
                       // Grade 2x2. Quadrado em tela cheia continua
                       // montado aqui escondido, para voltar ao quad
                       // sem reconectar.
-                      Offstage(
-                        offstage: focused != null,
-                        child: Padding(
-                          padding: const EdgeInsets.all(6),
-                          child: Column(
-                            children: [
-                              Expanded(child: _buildRow(0, 1)),
-                              const SizedBox(height: 6),
-                              Expanded(child: _buildRow(2, 3)),
-                            ],
+                      // Build 34: com um quadrado em tela cheia, a
+                      // grade escondida fica sem relógio de animação
+                      // (TickerMode desligado: o girando do
+                      // "Conectando" e afins param de pedir quadro);
+                      // as células escondidas também pintam paradas
+                      // e decodificam devagar (ver quad_cell).
+                      TickerMode(
+                        enabled: focused == null,
+                        child: Offstage(
+                          offstage: focused != null,
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: Column(
+                              children: [
+                                Expanded(child: _buildRow(0, 1)),
+                                const SizedBox(height: 6),
+                                Expanded(child: _buildRow(2, 3)),
+                              ],
+                            ),
                           ),
                         ),
                       ),
