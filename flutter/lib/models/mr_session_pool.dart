@@ -85,6 +85,42 @@ class MrWarmSession {
   int _lastFrameCount = 0;
   void Function()? _frameListener;
 
+  /// Build 34: modo de desempenho conforme a célula mostra esta
+  /// sessão. Nasce escondida (aquecida no pool, ninguém olhando).
+  /// A célula manda o modo ao adotar/mudar de foco com
+  /// [setPerfMode]; adotar volta para grade e liberar ao pool
+  /// volta para escondida, até a célula mandar de novo.
+  bool _mrPerfFocused = false;
+  bool _mrPerfVisible = false;
+
+  /// Build 34: intervalo mínimo entre decodificações desta
+  /// sessão (ver ImageModel.mrMinFrameInterval). Em foco,
+  /// ritmo cheio; na grade visível, 100 ms (10 quadros/s por
+  /// quadrado chega para vigiar); escondida ou aquecida no
+  /// pool, 500 ms (2 quadros/s só para manter a imagem fresca).
+  /// Antes toda irmã decodificava resolução cheia a 24 fps
+  /// mesmo escondida (Offstage), e o quad abria a tela grande
+  /// preta de tanto trabalho acumulado no celular.
+  Duration get _mrPerfInterval => _mrPerfFocused
+      ? Duration.zero
+      : _mrPerfVisible
+          ? const Duration(milliseconds: 100)
+          : const Duration(milliseconds: 500);
+
+  /// Build 34: a célula avisa se esta sessão está em foco (tela
+  /// grande/selecionada), só visível na grade, ou escondida.
+  /// Foco implica visível. Só muda o ritmo local de
+  /// decodificação: a qualidade continua equilibrada, nunca
+  /// baixa — qualidade é QoS global do host (build 31, ver
+  /// setQuality) e quadrado vizinho não pode derrubar o
+  /// bitrate de todas as telas. O vigia também lê este modo:
+  /// escondida não revive, grade e foco têm prazos próprios.
+  void setPerfMode({required bool focused, required bool visible}) {
+    _mrPerfFocused = focused;
+    _mrPerfVisible = visible || focused;
+    _ffi?.imageModel.mrMinFrameInterval = _mrPerfInterval;
+  }
+
   /// Última qualidade mandada ao host (não repetir: cada envio
   /// vira a "qualidade mais recente" do QoS global do host e
   /// reinicia a adaptação de bitrate de TODAS as telas).
@@ -124,6 +160,11 @@ class MrWarmSession {
     // Sessão de quadrado/pool: transitória. Não grava configuração do
     // cliente (qualidade, áudio, tela) por cima da sessão principal.
     ffi.mrTransient = true;
+    // Build 34: já nasce no ritmo do modo atual — aquecida no
+    // pool é escondida (500 ms); reconexão de sessão adotada
+    // mantém o ritmo que a célula mandou. A primeira imagem
+    // sempre decodifica, em qualquer ritmo.
+    ffi.imageModel.mrMinFrameInterval = _mrPerfInterval;
     _frameListener = () {
       if (_closed || _ffi != ffi) return;
       final count = ffi.imageModel.frameCount;
@@ -383,6 +424,10 @@ class MrWarmSession {
   void _adopt() {
     _adopters++;
     _expiryTimer?.cancel();
+    // Build 34: adotada volta para o ritmo de grade (100 ms)
+    // até a célula mandar o modo dela com setPerfMode — quem
+    // abre em tela grande/foco avisa e ganha ritmo cheio.
+    setPerfMode(focused: false, visible: true);
     _startWatchdog();
     // Adotar sessão aquecida com imagem velha: quadro completo já,
     // sem esperar o vigia. Abrir o quad não pode mostrar foto
@@ -402,17 +447,38 @@ class MrWarmSession {
     _watchdogTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_closed || _adopters == 0) return;
       if (status.value != DvrCellStatus.connected) return;
+      // Build 34: sessão escondida não revive. Antes o vigia
+      // forçava quadro completo/keyframe a cada ~3 s por sessão,
+      // inclusive nas escondidas (Offstage) — trabalho e banda
+      // para ninguém ver, e a tela grande abria preta. Quem
+      // voltar a ficar visível é adotado/muda de modo e o
+      // revive da adoção cobre a imagem velha.
+      if (!_mrPerfVisible && !_mrPerfFocused) return;
       final last = _lastFrameAt ?? firstImageAt;
       if (last == null) return;
       final age = DateTime.now().difference(last);
-      if (age < const Duration(seconds: 3)) return;
+      // Build 34: prazos por modo. Foco (tela grande) revive
+      // com 4 s sem quadro e forte com 10 s; grade visível só
+      // com 12 s e forte com 30 s — quadrado de vigia não
+      // precisa de keyframe a cada poucos segundos, e tela
+      // parada de verdade continua ganhando a prova de vida,
+      // só mais espaçada. O revive leve segue no-op com quadro
+      // recente (< 1,2 s, ver revive).
+      final reviveAge = _mrPerfFocused
+          ? const Duration(seconds: 4)
+          : const Duration(seconds: 12);
+      final hardAge = _mrPerfFocused
+          ? const Duration(seconds: 10)
+          : const Duration(seconds: 30);
+      if (age < reviveAge) return;
       final sinceRevive = _lastReviveAt == null
           ? const Duration(days: 1)
           : DateTime.now().difference(_lastReviveAt!);
       if (sinceRevive < const Duration(milliseconds: 2500)) return;
-      // Sem quadro há 8 s mesmo depois do quadro completo: o
-      // problema não é tela parada, é assinatura/fluxo travado.
-      revive(hard: age >= const Duration(seconds: 8));
+      // Sem quadro mesmo depois do quadro completo, até o prazo
+      // forte: o problema não é tela parada, é assinatura/fluxo
+      // travado — reassina a captura do monitor.
+      revive(hard: age >= hardAge);
     });
   }
 
@@ -463,6 +529,10 @@ class MrWarmSession {
     if (_adopters > 0) _adopters--;
     if (_adopters == 0) _watchdogTimer?.cancel();
     if (_adopters == 0 && !_closed) {
+      // Build 34: de volta ao pool sem adotante é sessão
+      // escondida: ritmo de 500 ms até ser adotada de novo
+      // (adotar volta para grade, a célula manda o foco).
+      setPerfMode(focused: false, visible: false);
       // De volta ao pool: sem áudio enquanto espera (a qualidade
       // NÃO baixa — build 31, ver abaixo).
       // Build 30: se a barra de funções trocou o monitor, volta
