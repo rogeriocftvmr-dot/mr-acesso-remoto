@@ -1,7 +1,8 @@
 // Caminho no repositório: flutter/lib/mobile/pages/dvr_mobile_page.dart
 // Painel DVR do MR Acesso Remoto — grade no celular (build 21;
 // botão quad abrindo os monitores do cliente na build 32; tela
-// limpa sem cabeçalho na build 33).
+// limpa sem cabeçalho na build 33; quadros escondidos sem relógio
+// de animação na build 34).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -706,7 +707,14 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
             // Quadros escondidos continuam montados (sessão ao vivo)
             // sem ocupar espaço: a volta da tela cheia é instantânea e
             // ninguém reconecta. A GlobalKey preserva o estado.
-            ...hidden.map((s) => Offstage(child: _buildCell(s))),
+            // Build 34: escondido também fica sem relógio de
+            // animação (TickerMode desligado: o girando do
+            // "Conectando" para de pedir quadro); a célula pinta
+            // parada e decodifica devagar (ver dvr_mobile_cell).
+            ...hidden.map((s) => TickerMode(
+                  enabled: false,
+                  child: Offstage(child: _buildCell(s)),
+                )),
           ],
         ),
       );
