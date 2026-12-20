@@ -1971,6 +1971,27 @@ class ImageModel with ChangeNotifier {
   int frameCount = 0;
   DateTime? lastFrameAt;
 
+  /// Build 34: ritmo máximo de decodificação desta sessão.
+  ///
+  /// Zero (padrão) decodifica todo quadro, como sempre — sessão
+  /// principal, desktop e web não mudam. O pool do quad/grade
+  /// (mr_session_pool.dart) sobe o intervalo das irmãs conforme a
+  /// visibilidade: grade visível 100 ms, escondida/aquecida no
+  /// pool 500 ms, em foco zero. Sem isto, as 4 irmãs mais a
+  /// principal decodificavam resolução cheia a 24 fps mesmo
+  /// escondidas (Offstage), e abrir o quad em tela grande nascia
+  /// preto de tanto trabalho acumulado. É só ritmo local de
+  /// decodificação: não mexe em qualidade (QoS global do host).
+  Duration mrMinFrameInterval = Duration.zero;
+
+  /// Build 34: início da última decodificação de verdade (quadro
+  /// pulado pelo ritmo acima não conta).
+  DateTime? _mrLastDecodeAt;
+
+  /// Build 34: imagens antigas esperando descarte adiado.
+  final List<ui.Image> _mrPendingDispose = [];
+  bool _mrDisposeScheduled = false;
+
   ImageModel(this.parent) {
     sessionId = parent.target!.sessionId;
   }
@@ -1984,7 +2005,55 @@ class ImageModel with ChangeNotifier {
   void releaseNextFrame(int display) =>
       platformFFI.nextRgba(sessionId, display);
 
-  clearImage() => _image = null;
+  /// Build 34: descarte adiado da imagem antiga.
+  ///
+  /// Antes a imagem anterior era descartada na hora da troca,
+  /// antes de avisar os ouvintes: o pintor ainda segurava a
+  /// imagem descartada e pintava preto. Agora ela só é
+  /// descartada depois do próximo quadro da interface
+  /// (post-frame), quando o pintor já trocou para a imagem nova.
+  /// A fila é limitada: se os quadros da interface pararem e a
+  /// fila passar de 4, a mais antiga (substituída há pelo menos
+  /// 4 trocas, nenhum pintor atual a usa) é descartada na hora
+  /// para não segurar memória de imagem cheia à toa. A imagem
+  /// atual nunca entra na fila.
+  void _mrDisposeLater(ui.Image? image) {
+    if (image == null || identical(image, _image)) return;
+    for (final pending in _mrPendingDispose) {
+      if (identical(pending, image)) return;
+    }
+    _mrPendingDispose.add(image);
+    while (_mrPendingDispose.length > 4) {
+      final oldest = _mrPendingDispose.removeAt(0);
+      if (!identical(oldest, _image)) oldest.dispose();
+    }
+    if (_mrDisposeScheduled) return;
+    _mrDisposeScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _mrDisposeScheduled = false;
+      final pending = List<ui.Image>.of(_mrPendingDispose);
+      _mrPendingDispose.clear();
+      for (final old in pending) {
+        if (!identical(old, _image)) old.dispose();
+      }
+    });
+    // Sem quadro da interface a caminho (sessão escondida, tela
+    // parada), o post-frame nunca chegaria e a fila seguraria as
+    // imagens: pede um quadro só para o descarte acontecer.
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.idle) {
+      SchedulerBinding.instance.scheduleFrame();
+    }
+  }
+
+  clearImage() {
+    final old = _image;
+    _image = null;
+    // Build 34: mesmo descarte adiado da troca de imagem, e
+    // avisar que a imagem sumiu (build 31: sem aviso o pintor
+    // continuava com a imagem velha/descartada).
+    _mrDisposeLater(old);
+    notifyListeners();
+  }
 
   bool _webDecodingRgba = false;
   final List<Uint8List> _webRgbaList = List.empty(growable: true);
@@ -2028,6 +2097,20 @@ class ImageModel with ChangeNotifier {
   }
 
   decodeAndUpdate(int display, Uint8List rgba) async {
+    // Build 34: ritmo de decodificação (ver mrMinFrameInterval).
+    // Quadro dentro do intervalo é pulado sem decodificar; quem
+    // chamou (onRgba) libera o próximo quadro no finally, então o
+    // stream não trava — só a imagem desta sessão atualiza mais
+    // devagar enquanto ela está na grade ou escondida. A primeira
+    // imagem sempre decodifica (sem imagem não há o que segurar),
+    // e intervalo zero mantém o comportamento de sempre.
+    if (mrMinFrameInterval > Duration.zero && _image != null) {
+      final lastDecode = _mrLastDecodeAt ?? lastFrameAt;
+      if (lastDecode != null &&
+          DateTime.now().difference(lastDecode) < mrMinFrameInterval) {
+        return;
+      }
+    }
     final pid = parent.target?.id;
     final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
     final width = rect?.width.toInt() ?? 0;
@@ -2042,6 +2125,10 @@ class ImageModel with ChangeNotifier {
           'MR frame ignorado: display=$display ${width}x$height bytes=${rgba.length}');
       return;
     }
+    // Build 34: marca o início da decodificação de verdade, para
+    // o ritmo valer entre inícios e não deixar rajada passar
+    // enquanto uma decodificação lenta ainda está em andamento.
+    _mrLastDecodeAt = DateTime.now();
     final image = await img.decodeImageFromPixels(
       rgba,
       width,
@@ -2073,8 +2160,14 @@ class ImageModel with ChangeNotifier {
       }
     }
     if (_disposeIfStale(image, isCurrentSession)) return;
-    _image?.dispose();
+    // Build 34: a imagem antiga NÃO é descartada aqui. O pintor
+    // pode estar com ela na mão até o próximo quadro da
+    // interface; descartar antes de avisar pintava preto (tela
+    // grande do quad). Troca primeiro, avisa abaixo, e o
+    // descarte acontece no post-frame (ver _mrDisposeLater).
+    final oldImage = _image;
     _image = image;
+    if (!identical(oldImage, image)) _mrDisposeLater(oldImage);
     if (image != null) {
       frameCount++;
       lastFrameAt = DateTime.now();
@@ -2136,8 +2229,12 @@ class ImageModel with ChangeNotifier {
   }
 
   void disposeImage() {
-    _image?.dispose();
+    final old = _image;
     _image = null;
+    // Build 34: descarte adiado igual ao da troca de imagem —
+    // o pintor pode ainda estar usando esta imagem neste quadro.
+    _mrDisposeLater(old);
+    notifyListeners();
   }
 }
 
