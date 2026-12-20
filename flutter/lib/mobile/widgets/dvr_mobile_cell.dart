@@ -2,7 +2,10 @@
 // Painel DVR do MR Acesso Remoto — grade no celular (build 21;
 // contain justo sem corte nas bordas e dois toques robustos na
 // build 32; abrir grande instantâneo, sem tela preta, e tela
-// cheia limpa sem mini-barra na build 33).
+// cheia limpa sem mini-barra na build 33; leveza na build 34:
+// clone do último quadro com respiro de 300 ms, modo de
+// desempenho por foco/visibilidade, quadro escondido estático e
+// filtro leve na grade).
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 import 'dart:async';
@@ -114,6 +117,16 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// só se nunca houve imagem neste quadro.
   ui.Image? _lastFrame;
   ui.Image? _lastFrameSource;
+
+  /// Build 34: respiro do clone (igual ao quad). Clonar a cada
+  /// quadro em cada quadro da grade era custo puro: o clone só
+  /// serve de reserva para abrir/voltar sem preto. No listener
+  /// ele renova no máximo a cada 300 ms; abrir, voltar e trocar
+  /// o foco forçam a captura na hora (force). Se o fluxo parar
+  /// logo depois de um clone pulado, a reserva fica no máximo
+  /// 300 ms atrás do ao vivo, que segue pintado por cima.
+  static const Duration _cloneThrottle = Duration(milliseconds: 300);
+  DateTime? _lastCloneAt;
   void Function()? _frameListener;
   ImageModel? _frameModel;
   final TextEditingController _passwordController = TextEditingController();
@@ -229,6 +242,15 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   DvrClient get _client => widget.client;
   bool get _focused => _model.focusedCellId.value == _client.id;
 
+  /// Build 34: outro cliente está em tela cheia e este quadro está
+  /// escondido atrás dela (Offstage na página). Escondido não
+  /// reconstrói a cada quadro nem desenha cursor: pinta o último
+  /// quadro parado e a sessão decodifica devagar (setPerfMode).
+  bool get _hidden {
+    final focusedId = _model.focusedCellId.value;
+    return focusedId != null && focusedId != _client.id;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -272,7 +294,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     // quadro clonado, e a política roda no fim do quadro lendo o
     // estado final.
     _focusedWorker = ever<String?>(_model.focusedCellId, (id) {
-      _captureLastFrame();
+      // Build 34: troca de foco força o clone (sem o respiro de
+      // 300 ms) em TODOS os quadros: quem abre, quem volta e quem
+      // fica escondido guardam o quadro exato deste instante.
+      _captureLastFrame(force: true);
       if (id != _client.id && _keyboardOpen) _closeKeyboard();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _applyFocusPolicy();
@@ -327,6 +352,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     );
     _entry = entry;
     _attachFrameListener(entry);
+    // Build 34: modo de desempenho ao montar/adotar (focado,
+    // grade ou escondido, conforme o estado atual do painel) — a
+    // sessão pode vir aquecida do pool em outro ritmo.
+    _applyPerfMode();
     entry.onFirstImageExtra = () {
       _model.setCellConnected(_client.id, true);
       if (mounted) _applyCellPolicy();
@@ -352,17 +381,29 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _model.disconnectClient(_client.id);
   }
 
-  /// Build 33: guarda o clone do quadro atual (a cada quadro novo,
-  /// antes de abrir/voltar e na troca de foco). Quadro nulo ou já
-  /// descartado nunca apaga o clone bom.
-  void _captureLastFrame() {
+  /// Build 33: guarda o clone do quadro atual. Build 34: no
+  /// listener (quadro novo) só renova a cada 300 ms; com [force]
+  /// captura na hora — abrir grande, voltar à grade, trocar o
+  /// foco e montar. Quadro nulo ou já descartado nunca apaga o
+  /// clone bom.
+  void _captureLastFrame({bool force = false}) {
     final image = _ffi?.imageModel.image;
     if (image == null || identical(image, _lastFrameSource)) return;
+    final now = DateTime.now();
+    final lastCloneAt = _lastCloneAt;
+    if (!force &&
+        lastCloneAt != null &&
+        now.difference(lastCloneAt) < _cloneThrottle) {
+      return;
+    }
     try {
       final clone = image.clone();
       final old = _lastFrame;
       _lastFrame = clone;
       _lastFrameSource = image;
+      // Só marca o respiro depois de clonar: se o clone falhar, o
+      // próximo quadro tenta de novo sem esperar 300 ms.
+      _lastCloneAt = now;
       // Dispose do clone velho só depois da pintura: o pintor pode
       // estar com ele na mão neste quadro.
       if (old != null) {
@@ -377,10 +418,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _detachFrameListener();
     final ffi = entry.ffi;
     if (ffi == null) return;
-    _frameListener = _captureLastFrame;
+    // Build 34: listener com respiro de 300 ms (ver _cloneThrottle).
+    _frameListener = () => _captureLastFrame();
     _frameModel = ffi.imageModel;
     _frameModel!.addListener(_frameListener!);
-    _captureLastFrame();
+    // Ao montar/adotar, captura forçada: a reserva já nasce com a
+    // imagem que a sessão aquecida tinha.
+    _captureLastFrame(force: true);
   }
 
   void _detachFrameListener() {
@@ -395,15 +439,37 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// sem reconectar, sem refresh, sem esperar quadro novo. Clone
   /// capturado ANTES de mudar o foco.
   void _openFullscreen() {
-    _captureLastFrame();
+    _captureLastFrame(force: true);
     _model.focusedCellId.value = _client.id;
   }
 
   /// Dois toques na tela cheia voltam à grade pelo mesmo caminho,
   /// sem preto e sem desconectar.
   void _closeFullscreen() {
-    _captureLastFrame();
+    _captureLastFrame(force: true);
     _model.focusedCellId.value = null;
+  }
+
+  /// Build 34: ritmo de decodificação conforme o lugar do quadro
+  /// (contrato com o pool): em tela cheia, sem freio; na grade
+  /// visível, respiro curto; escondido atrás da tela cheia de
+  /// outro cliente, respiro longo. Chamado ao montar/adotar e na
+  /// política de foco (fim do quadro, estado final). Nunca
+  /// derruba a pintura: erro aqui só registra.
+  void _applyPerfMode() {
+    final entry = _entry;
+    if (entry == null) return;
+    try {
+      if (_focused) {
+        entry.setPerfMode(focused: true, visible: true);
+      } else if (_hidden) {
+        entry.setPerfMode(focused: false, visible: false);
+      } else {
+        entry.setPerfMode(focused: false, visible: true);
+      }
+    } catch (e) {
+      debugPrint('MR DVR: modo de desempenho falhou: $e');
+    }
   }
 
   /// Política de foco só depois de pintar no lugar novo (build 33).
@@ -413,8 +479,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// pede qualidade baixa (build 31: QoS global do host).
   void _applyFocusPolicy() {
     final entry = _entry;
+    if (entry == null || !mounted) return;
+    // Build 34: o ritmo vale mesmo se a sessão ainda não tem FFI
+    // (conectando); por isso antes do corte por ffi nulo.
+    _applyPerfMode();
     final ffi = _ffi;
-    if (entry == null || ffi == null || !mounted) return;
+    if (ffi == null) return;
     try {
       if (_focused) {
         ffi.inputModel.enterOrLeave(true);
@@ -969,6 +1039,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   }
 
   Widget _buildBody(bool focused) {
+    // Build 34: escondido = outro cliente em tela cheia. O build
+    // de cima já escuta o focusedCellId, então este valor está
+    // sempre fresco quando o foco muda.
+    final hidden = _hidden;
     return LayoutBuilder(
       builder: (context, constraints) {
         _bodySize = constraints.biggest;
@@ -1003,8 +1077,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              _buildImage(focused, constraints.biggest),
-              if (_ffi != null)
+              _buildImage(focused, constraints.biggest, hidden: hidden),
+              // Build 34: escondido não tem cursor reconstruindo a
+              // cada quadro — ele volta ao reaparecer na grade.
+              if (_ffi != null && !hidden)
                 Positioned.fill(
                   child: MrCursorOverlay(
                     ffi: _ffi!,
@@ -1023,9 +1099,16 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
               // Build 33: "Conectando" SÓ se nunca houve imagem; com
               // último quadro clonado ele continua pintado por
               // baixo — nada de tela preta nem véu na abertura.
-              if (_ffi == null && _lastFrame == null)
+              // Build 34: escondido sem imagem mostra o aviso
+              // parado (sem AnimatedBuilder escutando quadro);
+              // com último quadro, só o quadro estático, sem véu.
+              if (hidden &&
+                  _lastFrame == null &&
+                  _ffi?.imageModel.image == null)
                 IgnorePointer(child: _buildConnectingOverlay())
-              else if (_ffi != null)
+              else if (!hidden && _ffi == null && _lastFrame == null)
+                IgnorePointer(child: _buildConnectingOverlay())
+              else if (!hidden && _ffi != null)
                 AnimatedBuilder(
                   animation: _ffi!.imageModel,
                   builder: (context, _) =>
@@ -1041,11 +1124,36 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     );
   }
 
-  Widget _buildImage(bool focused, Size bodySize) {
+  Widget _buildImage(bool focused, Size bodySize,
+      {required bool hidden}) {
+    if (hidden) {
+      // Build 34: quadro escondido atrás da tela cheia de outro
+      // cliente pinta o último quadro PARADO — sem AnimatedBuilder
+      // reconstruindo a cada quadro decodificado, sem cursor e
+      // sem toque (Offstage na página). A captura forçada aqui
+      // garante o clone exato do instante em que ele sumiu, mesmo
+      // se o aviso de foco chegar depois da pintura; reconstruir
+      // escondido é raro (só foco/status), então não pesa. Mesma
+      // chave da grade: ao voltar, fronteira/camada reaproveitadas
+      // e o ao vivo assume por cima.
+      _captureLastFrame(force: true);
+      return RepaintBoundary(
+        key: const ValueKey<bool>(false),
+        child: CustomPaint(
+          painter: _DvrImagePainter(
+            image: _lastFrame ?? _ffi?.imageModel.image,
+            framed: true,
+          ),
+          size: bodySize,
+          willChange: false,
+        ),
+      );
+    }
     final ffi = _ffi;
     if (ffi == null) {
       return CustomPaint(
-        painter: _DvrImagePainter(image: _lastFrame, framed: !focused),
+        painter: _DvrImagePainter(
+            image: _lastFrame, framed: !focused, fullscreen: focused),
         size: bodySize,
         willChange: true,
       );
@@ -1066,6 +1174,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
           painter: _DvrImagePainter(
             image: ffi.imageModel.image ?? _lastFrame,
             framed: !focused,
+            fullscreen: focused,
           ),
           size: bodySize,
           willChange: true,
@@ -1226,7 +1335,14 @@ class _DvrImagePainter extends CustomPainter {
   /// Moldura ciano só na grade; na tela cheia a tela é limpa.
   final bool framed;
 
-  _DvrImagePainter({required this.image, this.framed = true});
+  /// Build 34: tela cheia reduz com medium (mipmaps, nítido);
+  /// quadro da grade reduz com low (bem mais leve com vários ao
+  /// mesmo tempo; a nitidez fina só importa ao abrir grande).
+  /// Ampliar mantém high nos dois.
+  final bool fullscreen;
+
+  _DvrImagePainter(
+      {required this.image, this.framed = true, this.fullscreen = false});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1244,11 +1360,14 @@ class _DvrImagePainter extends CustomPainter {
       img,
       src,
       dst,
-      // Build 31: medium (mipmaps) ao reduzir = nítido e leve;
-      // high (bicúbico por quadro) só ao ampliar.
+      // Build 31: high (bicúbico por quadro) só ao ampliar.
+      // Build 34: reduzir na grade com low; na tela cheia, medium
+      // (mipmaps) mantém o texto legível sem o custo do bicúbico
+      // em tela grande a cada quadro.
       Paint()
-        ..filterQuality =
-            scale < 1 ? FilterQuality.medium : FilterQuality.high,
+        ..filterQuality = scale >= 1
+            ? FilterQuality.high
+            : (fullscreen ? FilterQuality.medium : FilterQuality.low),
     );
     if (!framed) return;
     // Moldura HUD em volta da imagem enquadrada (só na grade).
@@ -1263,5 +1382,7 @@ class _DvrImagePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DvrImagePainter oldDelegate) =>
-      oldDelegate.image != image || oldDelegate.framed != framed;
+      oldDelegate.image != image ||
+      oldDelegate.framed != framed ||
+      oldDelegate.fullscreen != fullscreen;
 }
