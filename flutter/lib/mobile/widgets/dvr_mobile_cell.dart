@@ -554,15 +554,18 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   Rect? _fitRectSize(Size box, Size remote) {
     if (box.isEmpty || remote.width == 0 || remote.height == 0) return null;
-    // Build 32: contain justo (math.min), igual ao quad — ver
-    // _DvrImagePainter. Cover (math.max, build 27) preenchia o
-    // quadro cortando as bordas da tela do cliente (barra de
-    // título/tarefas e laterais sumiam). Desenho, toque e cursor
-    // usam ESTE retângulo, então o ponto tocado é o ponto
-    // clicado, inclusive nas bordas; as faixas que sobram são a
-    // moldura HUD do quadro, não preto solto.
-    final scale =
-        math.min(box.width / remote.width, box.height / remote.height);
+    // Build 36 — pedido do Rogério em 21/12: na grade, imagem
+    // enquadrada sem esticar dentro do quadrado perfeito
+    // (contain, math.min; faixas são fundo HUD). Aberto grande,
+    // a tela do cliente preenche o celular de ponta a ponta,
+    // sem faixa preta (cover, math.max, corte mínimo centrado,
+    // sem distorcer). Desenho, toque e cursor usam ESTE mesmo
+    // retângulo — no cover ele passa das bordas da caixa e o
+    // deslocamento do corte entra na conta, então o ponto
+    // tocado continua sendo o ponto clicado.
+    final scale = _focused
+        ? math.max(box.width / remote.width, box.height / remote.height)
+        : math.min(box.width / remote.width, box.height / remote.height);
     final w = remote.width * scale;
     final h = remote.height * scale;
     return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
@@ -1394,8 +1397,13 @@ class _DvrImagePainter extends CustomPainter {
   /// provado abrindo normal pelo ID; drawImageRect era só do quad.
   bool _drawImage(Canvas canvas, Size size, ui.Image img) {
     try {
-      final scale =
-          math.min(size.width / img.width, size.height / img.height);
+      // Build 36: grade contain (math.min) dentro do quadrado;
+      // tela grande cover (math.max) de ponta a ponta, corte
+      // mínimo centrado, sem esticar. Mesmo retângulo do toque
+      // e do cursor (_fitRectSize).
+      final scale = fullscreen
+          ? math.max(size.width / img.width, size.height / img.height)
+          : math.min(size.width / img.width, size.height / img.height);
       final w = img.width * scale;
       final h = img.height * scale;
       // Build 35: MESMO desenho da sessão única direta, que abre
@@ -1403,6 +1411,10 @@ class _DvrImagePainter extends CustomPainter {
       // + drawImage, medium ao reduzir. O quad era o único caminho
       // com drawImageRect — e o único que abria preto.
       canvas.save();
+      // Build 36: no cover a imagem passa das bordas; recorta na
+      // caixa da célula para não pintar por cima da barra nem
+      // dos quadrados vizinhos.
+      canvas.clipRect(Offset.zero & size);
       canvas.translate((size.width - w) / 2, (size.height - h) / 2);
       canvas.scale(scale, scale);
       canvas.drawImage(
