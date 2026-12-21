@@ -662,61 +662,48 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
     );
   }
 
-  List<Widget> _spaced(List<Widget> children) {
-    final spaced = <Widget>[];
-    for (var i = 0; i < children.length; i++) {
-      if (i > 0) spaced.add(const SizedBox(width: 6, height: 6));
-      spaced.add(children[i]);
-    }
-    return spaced;
-  }
-
   Widget _buildGrid() {
     return Obx(() {
       final slots = _model.slots;
       final focusedId = _model.focusedCellId.value;
       if (slots.isEmpty) return _buildEmptyState();
-      final visible = focusedId == null
-          ? slots
-          : slots.where((s) => s.client.id == focusedId).toList();
-      final hidden = focusedId == null
-          ? <DvrSlot>[]
-          : slots.where((s) => s.client.id != focusedId).toList();
-      // No celular a grade é 1 ou 2x2 (teto de 4 ao vivo).
-      final columns = visible.length <= 1 ? 1 : 2;
-      final rows = <Widget>[];
-      for (var r = 0; r < (visible.length / columns).ceil(); r++) {
-        final rowCells = <Widget>[];
-        for (var c = 0; c < columns; c++) {
-          final index = r * columns + c;
-          if (index >= visible.length) {
-            rowCells.add(const Expanded(child: SizedBox.shrink()));
-          } else {
-            rowCells.add(Expanded(child: _buildCell(visible[index])));
-          }
-        }
-        rows.add(Expanded(child: Row(children: _spaced(rowCells))));
-      }
-      return Padding(
-        // Build 33: grade mantém o respiro de 6; cliente em tela
-        // cheia ocupa tudo, sem moldura roubando área.
-        padding: EdgeInsets.all(focusedId == null ? 6 : 0),
-        child: Stack(
-          children: [
-            Column(children: _spaced(rows)),
-            // Quadros escondidos continuam montados (sessão ao vivo)
-            // sem ocupar espaço: a volta da tela cheia é instantânea e
-            // ninguém reconecta. A GlobalKey preserva o estado.
-            // Build 34: escondido também fica sem relógio de
-            // animação (TickerMode desligado: o girando do
-            // "Conectando" para de pedir quadro); a célula pinta
-            // parada e decodifica devagar (ver dvr_mobile_cell).
-            ...hidden.map((s) => TickerMode(
-                  enabled: false,
-                  child: Offstage(child: _buildCell(s)),
-                )),
-          ],
-        ),
+      // Build 35: cada quadro fica SEMPRE no mesmo lugar da
+      // árvore (mesmo Stack, mesma ordem da lista); abrir grande
+      // só muda o retângulo dele e esconde os outros no lugar.
+      // Antes o quadro em tela cheia mudava de posição na grade
+      // (GlobalKey) e os escondidos iam para outra camada — o
+      // mesmo caminho que abria a tela grande preta no quad.
+      final columns = slots.length <= 1 ? 1 : 2;
+      final rows = (slots.length / columns).ceil();
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final area = constraints.biggest;
+          const pad = 6.0;
+          const gap = 6.0;
+          final w = (area.width - pad * 2 - gap * (columns - 1)) / columns;
+          final h = (area.height - pad * 2 - gap * (rows - 1)) / rows;
+          return Stack(
+            children: [
+              for (var i = 0; i < slots.length; i++)
+                Positioned.fromRect(
+                  rect: focusedId != null &&
+                          slots[i].client.id == focusedId
+                      ? Offset.zero & area
+                      : Rect.fromLTWH(
+                          pad + (i % columns) * (w + gap),
+                          pad + (i ~/ columns) * (h + gap),
+                          w,
+                          h,
+                        ),
+                  child: Offstage(
+                    offstage: focusedId != null &&
+                        slots[i].client.id != focusedId,
+                    child: _buildCell(slots[i]),
+                  ),
+                ),
+            ],
+          );
+        },
       );
     });
   }
