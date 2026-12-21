@@ -440,6 +440,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// capturado ANTES de mudar o foco.
   void _openFullscreen() {
     _captureLastFrame(force: true);
+    // Build 35: ritmo cheio já no toque, ANTES de mudar o foco.
+    // Antes o setPerfMode(focused) só rodava no post-frame da
+    // política de foco: a tela grande nascia ainda no ritmo da
+    // grade/escondida e, com a área de trabalho parada, nenhum
+    // quadro novo chegava para repintar o lugar novo.
+    _entry?.setPerfMode(focused: true, visible: true);
     _model.focusedCellId.value = _client.id;
   }
 
@@ -447,6 +453,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// sem preto e sem desconectar.
   void _closeFullscreen() {
     _captureLastFrame(force: true);
+    _entry?.setPerfMode(focused: false, visible: true);
     _model.focusedCellId.value = null;
   }
 
@@ -490,12 +497,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
         ffi.inputModel.enterOrLeave(true);
         entry.unmuteAudio();
         entry.setQuality(kRemoteImageQualityBalanced);
-        final last = ffi.imageModel.lastFrameAt ?? _firstImageAt;
-        if (last == null ||
-            DateTime.now().difference(last) >
-                const Duration(milliseconds: 1500)) {
-          entry.revive();
-        }
+        // Build 35: quadro completo SEMPRE ao abrir grande.
+        // O clone cobre o instante da abertura; o refresh garante
+        // quadro novo pintando no tamanho grande mesmo com a área
+        // de trabalho parada (antes, quadro "recente" da grade
+        // dispensava o revive e a tela grande ficava preta sem
+        // nenhum quadro novo para repintar).
+        entry.requestRefresh();
       } else {
         entry.muteAudio();
       }
@@ -1138,7 +1146,6 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       // e o ao vivo assume por cima.
       _captureLastFrame(force: true);
       return RepaintBoundary(
-        key: const ValueKey<bool>(false),
         child: CustomPaint(
           painter: _DvrImagePainter(
             image: _lastFrame ?? _ffi?.imageModel.image,
@@ -1167,12 +1174,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     // vivo OU último quadro clonado: abrir grande mostra a imagem
     // do quadro no mesmo instante.
     final image = RepaintBoundary(
-      key: ValueKey<bool>(focused),
       child: AnimatedBuilder(
         animation: ffi.imageModel,
         builder: (context, _) => CustomPaint(
           painter: _DvrImagePainter(
             image: ffi.imageModel.image ?? _lastFrame,
+            fallback: _lastFrame,
             framed: !focused,
             fullscreen: focused,
           ),
@@ -1332,6 +1339,11 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 class _DvrImagePainter extends CustomPainter {
   final ui.Image? image;
 
+  /// Build 35: último quadro clonado. Se a imagem ao vivo já foi
+  /// descartada quando o pintor desenha, desenha a reserva em
+  /// vez de derrubar a pintura inteira (preto puro).
+  final ui.Image? fallback;
+
   /// Moldura ciano só na grade; na tela cheia a tela é limpa.
   final bool framed;
 
@@ -1342,33 +1354,27 @@ class _DvrImagePainter extends CustomPainter {
   final bool fullscreen;
 
   _DvrImagePainter(
-      {required this.image, this.framed = true, this.fullscreen = false});
+      {required this.image,
+      this.fallback,
+      this.framed = true,
+      this.fullscreen = false});
 
   @override
   void paint(Canvas canvas, Size size) {
     // Build 33: fundo HUD sempre primeiro — nunca preto puro.
     if (size.isEmpty) return;
     canvas.drawRect(Offset.zero & size, Paint()..color = MyTheme.hudPanel);
-    final img = image;
+    final img = image ?? fallback;
     if (img == null) return;
+    if (!_drawImage(canvas, size, img) &&
+        fallback != null &&
+        !identical(fallback, img)) {
+      _drawImage(canvas, size, fallback!);
+    }
     final scale = math.min(size.width / img.width, size.height / img.height);
     final w = img.width * scale;
     final h = img.height * scale;
     final dst = Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
-    final src = Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
-    canvas.drawImageRect(
-      img,
-      src,
-      dst,
-      // Build 31: high (bicúbico por quadro) só ao ampliar.
-      // Build 34: reduzir na grade com low; na tela cheia, medium
-      // (mipmaps) mantém o texto legível sem o custo do bicúbico
-      // em tela grande a cada quadro.
-      Paint()
-        ..filterQuality = scale >= 1
-            ? FilterQuality.high
-            : (fullscreen ? FilterQuality.medium : FilterQuality.low),
-    );
     if (!framed) return;
     // Moldura HUD em volta da imagem enquadrada (só na grade).
     canvas.drawRRect(
@@ -1380,9 +1386,43 @@ class _DvrImagePainter extends CustomPainter {
     );
   }
 
+  /// Build 35: desenha sem derrubar a pintura. Imagem já
+  /// descartada faz drawImageRect falhar; sem esta queda segura
+  /// a camada inteira (fundo HUD + imagem) sumia e a tela grande
+  /// ficava preta pura, mesmo com o quadrado vivo na grade.
+  /// O desenho é o da sessão única (canvas escalado + drawImage),
+  /// provado abrindo normal pelo ID; drawImageRect era só do quad.
+  bool _drawImage(Canvas canvas, Size size, ui.Image img) {
+    try {
+      final scale =
+          math.min(size.width / img.width, size.height / img.height);
+      final w = img.width * scale;
+      final h = img.height * scale;
+      // Build 35: MESMO desenho da sessão única direta, que abre
+      // normal pelo ID (remote_page ImagePaint): canvas escalado
+      // + drawImage, medium ao reduzir. O quad era o único caminho
+      // com drawImageRect — e o único que abria preto.
+      canvas.save();
+      canvas.translate((size.width - w) / 2, (size.height - h) / 2);
+      canvas.scale(scale, scale);
+      canvas.drawImage(
+        img,
+        Offset.zero,
+        Paint()
+          ..filterQuality =
+              scale < 1 ? FilterQuality.medium : FilterQuality.high,
+      );
+      canvas.restore();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   bool shouldRepaint(_DvrImagePainter oldDelegate) =>
       oldDelegate.image != image ||
+      oldDelegate.fallback != fallback ||
       oldDelegate.framed != framed ||
       oldDelegate.fullscreen != fullscreen;
 }
