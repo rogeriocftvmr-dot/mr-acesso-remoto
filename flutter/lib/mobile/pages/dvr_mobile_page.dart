@@ -678,20 +678,12 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
       return LayoutBuilder(
         builder: (context, constraints) {
           final area = constraints.biggest;
-          const pad = 6.0;
-          const gap = 6.0;
-          // Build 36: igual ao quad — cada quadro da grade é um
-          // quadrado perfeito 1:1, o maior que cabe, grade
-          // centralizada; não dividir a tela em retângulos.
-          final ladoW =
-              (area.width - pad * 2 - gap * (columns - 1)) / columns;
-          final ladoH =
-              (area.height - pad * 2 - gap * (rows - 1)) / rows;
-          final lado = ladoW < ladoH ? ladoW : ladoH;
-          final origemX =
-              (area.width - (lado * columns + gap * (columns - 1))) / 2;
-          final origemY =
-              (area.height - (lado * rows + gap * (rows - 1))) / 2;
+          // Build 37: igual ao quad — grade grande de ponta a
+          // ponta, sem respiro/vão e sem sobra preta nas
+          // laterais (a grade centralizada da build 36 ficou
+          // pequena). Cada quadro é a fração exata da área.
+          final cellW = area.width / columns;
+          final cellH = area.height / rows;
           return Stack(
             children: [
               for (var i = 0; i < slots.length; i++)
@@ -700,10 +692,10 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
                           slots[i].client.id == focusedId
                       ? Offset.zero & area
                       : Rect.fromLTWH(
-                          origemX + (i % columns) * (lado + gap),
-                          origemY + (i ~/ columns) * (lado + gap),
-                          lado,
-                          lado,
+                          (i % columns) * cellW,
+                          (i ~/ columns) * cellH,
+                          cellW,
+                          cellH,
                         ),
                   child: Offstage(
                     offstage: focusedId != null &&
