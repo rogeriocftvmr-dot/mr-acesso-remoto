@@ -536,22 +536,32 @@ class _QuadPageState extends State<QuadPage> {
     );
   }
 
-  /// Retângulo do quadrado: grade 2x2 com respiro, ou a área
-  /// toda quando ele está aberto grande (build 35 — a célula não
-  /// muda de lugar na árvore, só de tamanho).
+  /// Retângulo do quadrado (build 36 — pedido do Rogério em
+  /// 21/12: quadradinho perfeito quadrado, não dividir o celular
+  /// em quatro retângulos). Cada célula da grade é um quadrado
+  /// 1:1 exato, o maior que cabe na área, e a grade 2x2 fica
+  /// centralizada; a sobra nas laterais é fundo HUD da página.
+  /// Aberto grande, o retângulo é a área toda, de ponta a ponta
+  /// (a célula não muda de lugar na árvore, só de tamanho —
+  /// build 35).
   Rect _slotRect(int index, int? focused, Size area) {
     if (focused == index) return Offset.zero & area;
     const pad = 6.0;
     const gap = 6.0;
-    final w = (area.width - pad * 2 - gap) / 2;
-    final h = (area.height - pad * 2 - gap) / 2;
+    final ladoW = (area.width - pad * 2 - gap) / 2;
+    final ladoH = (area.height - pad * 2 - gap) / 2;
+    final lado = ladoW < ladoH ? ladoW : ladoH;
+    final gradeW = lado * 2 + gap;
+    final gradeH = lado * 2 + gap;
+    final origemX = (area.width - gradeW) / 2;
+    final origemY = (area.height - gradeH) / 2;
     final col = index % 2;
     final row = index ~/ 2;
     return Rect.fromLTWH(
-      pad + col * (w + gap),
-      pad + row * (h + gap),
-      w,
-      h,
+      origemX + col * (lado + gap),
+      origemY + row * (lado + gap),
+      lado,
+      lado,
     );
   }
 
