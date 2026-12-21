@@ -1,10 +1,10 @@
 {
   "android": {
-    "build": 34,
+    "build": 36,
     "versionName": "0.1.0",
-    "apkUrl": "https://github.com/rogeriocftvmr-dot/mr-acesso-remoto/releases/download/build34/mr-acesso-remoto-0.1.0-universal-build34.apk",
-    "sha256": "69854fc405c55bdd19545fc5a233a4624a7b1881b31d057abc73b506094c458f",
-    "size": 86140284
+    "apkUrl": "https://github.com/rogeriocftvmr-dot/mr-acesso-remoto/releases/download/build36/mr-acesso-remoto-0.1.0-universal-build36.apk",
+    "sha256": "bdaa2494acdcc907b5b1e6258673be100d4a708bca7784a10208c8582dd39560",
+    "size": 86067624
   },
   "windows": {
     "build": 18,
