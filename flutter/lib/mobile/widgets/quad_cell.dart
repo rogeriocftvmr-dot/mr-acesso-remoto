@@ -131,6 +131,11 @@ class _QuadCellState extends State<QuadCell> {
   ui.Image? _lastFrame;
   ui.Image? _lastFrameSource;
 
+  /// Build 37: já houve imagem alguma vez. Depois disso NUNCA
+  /// mais overlay "Conectando" — voltar ao quad pinta o último
+  /// quadro e a sessão viva no pool assume, sem reconectar.
+  bool _everHadImage = false;
+
   /// Build 34: respiro do clone. Clonar a cada quadro (até 30/s em
   /// cada quadrado) era custo puro: o clone só serve de reserva
   /// para abrir/voltar sem preto. No listener ele renova no máximo
@@ -254,7 +259,6 @@ class _QuadCellState extends State<QuadCell> {
   static const Duration _gridTapMaxDuration =
       Duration(milliseconds: 500);
   static const double _gridTapSlop = 40;
-  static const Duration _doubleTapWindow = Duration(milliseconds: 450);
   static const double _doubleTapSlop = 72;
   Offset? _pendingTapPos;
   DateTime? _pendingTapAt;
@@ -405,6 +409,7 @@ class _QuadCellState extends State<QuadCell> {
   /// no mesmo instante.
   void _captureLastFrame({bool force = false}) {
     final image = _ffi?.imageModel.image;
+    if (image != null) _everHadImage = true;
     if (image == null || identical(image, _lastFrameSource)) return;
     final now = DateTime.now();
     final lastCloneAt = _lastCloneAt;
@@ -470,13 +475,6 @@ class _QuadCellState extends State<QuadCell> {
     _model.focusedIndex.value = widget.index;
   }
 
-  /// Dois toques na tela cheia voltam ao quad pelo mesmo caminho:
-  /// clone capturado antes, grade pinta a imagem na hora.
-  void _closeFullscreen() {
-    _captureLastFrame(force: true);
-    _entry?.setPerfMode(focused: false, visible: true);
-    _model.focusedIndex.value = null;
-  }
 
   /// Build 34: ritmo de decodificação conforme o lugar do
   /// quadrado (contrato com o pool): em tela cheia, sem freio;
@@ -595,9 +593,11 @@ class _QuadCellState extends State<QuadCell> {
     // retângulo — no cover ele passa das bordas da caixa e o
     // deslocamento do corte entra na conta, então o ponto
     // tocado continua sendo o ponto clicado.
-    final scale = _focused
-        ? math.max(box.width / remote.width, box.height / remote.height)
-        : math.min(box.width / remote.width, box.height / remote.height);
+    // Build 37: cover SEMPRE (grade e tela grande) — a imagem
+    // preenche o quadrado grande de ponta a ponta, sem faixa
+    // preta dentro dele, corte mínimo centrado, sem distorcer.
+    final scale =
+        math.max(box.width / remote.width, box.height / remote.height);
     final w = remote.width * scale;
     final h = remote.height * scale;
     return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
@@ -898,36 +898,14 @@ class _QuadCellState extends State<QuadCell> {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     } else if (!_rightClicked) {
-      // Build 32: dois toques voltam ao quad. Conta como dois
-      // toques se o segundo encostou dentro da janela de 450 ms
-      // depois de soltar o primeiro e perto dele (72 px); soltar
-      // pode demorar um pouco sem perder o gesto. Se não vier o
-      // segundo, o clique simples sai ao fim da janela.
-      final pos = event.localPosition;
-      final pendingPos = _pendingTapPos;
-      final pendingAt = _pendingTapAt;
-      final downAt = _downAt ?? DateTime.now();
-      final isDoubleTap = pendingPos != null &&
-          pendingAt != null &&
-          downAt.difference(pendingAt) <= _doubleTapWindow &&
-          (pos - pendingPos).distance <= _doubleTapSlop;
-      if (isDoubleTap) {
-        _discardPendingTap();
-        _closeFullscreen();
-      } else {
-        // Toque simples (ou longe/fora da janela): o pendente
-        // anterior clica já e este espera a janela pelo segundo
-        // toque antes de clicar.
-        _flushPendingTap();
-        _pendingTapPos = pos;
-        _pendingTapAt = DateTime.now();
-        _singleTapTimer = Timer(_doubleTapWindow, () {
-          if (!mounted) return;
-          _pendingTapPos = null;
-          _pendingTapAt = null;
-          _clickAtTap(pos);
-        });
-      }
+      // Build 37: dois toques na tela grande NÃO voltam ao
+      // quad (correção dele em 21/12: abre grande e fica
+      // trabalhando; voltar só pelo voltar do aparelho ou
+      // botão de grade). Sem gesto de voltar para esperar, o
+      // clique sai na hora, sem a espera de 450 ms — dois
+      // toques rápidos são dois cliques no cliente.
+      _discardPendingTap();
+      _clickAtTap(event.localPosition);
     }
     _downPos = null;
     _downAt = null;
@@ -1224,15 +1202,18 @@ class _QuadCellState extends State<QuadCell> {
               // com último quadro, só o quadro estático, sem véu.
               if (hidden &&
                   _lastFrame == null &&
+                  !_everHadImage &&
                   _ffi?.imageModel.image == null)
                 IgnorePointer(child: _buildConnectingOverlay())
-              else if (!hidden && _ffi == null && _lastFrame == null)
+              else if (!hidden && _ffi == null && _lastFrame == null && !_everHadImage)
                 IgnorePointer(child: _buildConnectingOverlay())
               else if (!hidden && _ffi != null)
                 AnimatedBuilder(
                   animation: _ffi!.imageModel,
                   builder: (context, _) =>
-                      _ffi!.imageModel.image == null && _lastFrame == null
+                      _ffi!.imageModel.image == null &&
+                              _lastFrame == null &&
+                              !_everHadImage
                           ? IgnorePointer(child: _buildConnectingOverlay())
                           : const SizedBox.shrink(),
                 ),
@@ -1495,11 +1476,10 @@ class _QuadImagePainter extends CustomPainter {
         !identical(fallback, img)) {
       _drawImage(canvas, size, fallback!);
     }
-    final scale = math.min(size.width / img.width, size.height / img.height);
-    final w = img.width * scale;
-    final h = img.height * scale;
-    final dst = Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
     if (!framed) return;
+    // Build 37: moldura na borda do quadrado grande (a imagem
+    // cover já preenche o quadrado todo).
+    final dst = Offset.zero & size;
     // Moldura HUD em volta da imagem enquadrada (só na grade).
     canvas.drawRRect(
       RRect.fromRectAndRadius(dst.deflate(0.75), const Radius.circular(4)),
@@ -1522,9 +1502,9 @@ class _QuadImagePainter extends CustomPainter {
       // tela grande cover (math.max) de ponta a ponta, corte
       // mínimo centrado, sem esticar. Mesmo retângulo do toque
       // e do cursor (_fitRectSize).
-      final scale = fullscreen
-          ? math.max(size.width / img.width, size.height / img.height)
-          : math.min(size.width / img.width, size.height / img.height);
+      // Build 37: cover sempre, igual ao _fitRectSize.
+      final scale =
+          math.max(size.width / img.width, size.height / img.height);
       final w = img.width * scale;
       final h = img.height * scale;
       // Build 35: MESMO desenho da sessão única direta, que abre
