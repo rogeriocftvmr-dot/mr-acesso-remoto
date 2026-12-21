@@ -536,33 +536,22 @@ class _QuadPageState extends State<QuadPage> {
     );
   }
 
-  /// Retângulo do quadrado (build 36 — pedido do Rogério em
-  /// 21/12: quadradinho perfeito quadrado, não dividir o celular
-  /// em quatro retângulos). Cada célula da grade é um quadrado
-  /// 1:1 exato, o maior que cabe na área, e a grade 2x2 fica
-  /// centralizada; a sobra nas laterais é fundo HUD da página.
-  /// Aberto grande, o retângulo é a área toda, de ponta a ponta
-  /// (a célula não muda de lugar na árvore, só de tamanho —
-  /// build 35).
+  /// Retângulo do quadrado (build 37 — correção do Rogério em
+  /// 21/12 à noite: a grade centralizada da build 36 ficou
+  /// pequena, com sobra preta nas laterais; o quadro tem que
+  /// ficar GRANDE). A grade 2x2 ocupa a tela deitada inteira,
+  /// de ponta a ponta, sem respiro e sem vão: cada quadrado é
+  /// exatamente metade da largura por metade da altura, e a
+  /// imagem do monitor preenche o quadrado em cover (célula).
+  /// Aberto grande, o retângulo é a área toda (a célula não
+  /// muda de lugar na árvore, só de tamanho — build 35).
   Rect _slotRect(int index, int? focused, Size area) {
     if (focused == index) return Offset.zero & area;
-    const pad = 6.0;
-    const gap = 6.0;
-    final ladoW = (area.width - pad * 2 - gap) / 2;
-    final ladoH = (area.height - pad * 2 - gap) / 2;
-    final lado = ladoW < ladoH ? ladoW : ladoH;
-    final gradeW = lado * 2 + gap;
-    final gradeH = lado * 2 + gap;
-    final origemX = (area.width - gradeW) / 2;
-    final origemY = (area.height - gradeH) / 2;
+    final w = area.width / 2;
+    final h = area.height / 2;
     final col = index % 2;
     final row = index ~/ 2;
-    return Rect.fromLTWH(
-      origemX + col * (lado + gap),
-      origemY + row * (lado + gap),
-      lado,
-      lado,
-    );
+    return Rect.fromLTWH(col * w, row * h, w, h);
   }
 
   Widget _buildSlot(int index) {
