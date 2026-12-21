@@ -174,42 +174,32 @@ class _QuadPageState extends State<QuadPage> {
               Expanded(
                 child: Obx(() {
                   final focused = _model.focusedIndex.value;
-                  return Stack(
-                    children: [
-                      // Grade 2x2. Quadrado em tela cheia continua
-                      // montado aqui escondido, para voltar ao quad
-                      // sem reconectar.
-                      // Build 34: com um quadrado em tela cheia, a
-                      // grade escondida fica sem relógio de animação
-                      // (TickerMode desligado: o girando do
-                      // "Conectando" e afins param de pedir quadro);
-                      // as células escondidas também pintam paradas
-                      // e decodificam devagar (ver quad_cell).
-                      TickerMode(
-                        enabled: focused == null,
-                        child: Offstage(
-                          offstage: focused != null,
-                          child: Padding(
-                            padding: const EdgeInsets.all(6),
-                            child: Column(
-                              children: [
-                                Expanded(child: _buildRow(0, 1)),
-                                const SizedBox(height: 6),
-                                Expanded(child: _buildRow(2, 3)),
-                              ],
+                  // Build 35: cada quadrado fica SEMPRE no mesmo
+                  // lugar da árvore (mesmo Stack, mesma ordem);
+                  // abrir grande só muda o retângulo dele e
+                  // esconde os outros no lugar. Antes a célula em
+                  // tela cheia mudava de lugar com GlobalKey,
+                  // saindo de dentro do Offstage/TickerMode da
+                  // grade para uma camada nova — e a tela grande
+                  // nascia preta pura (nem o fundo HUD pintava),
+                  // mesmo com o quadrado vivo na grade.
+                  return LayoutBuilder(
+                    builder: (context, constraints) {
+                      final area = constraints.biggest;
+                      return Stack(
+                        children: [
+                          for (var i = 0; i < 4; i++)
+                            Positioned.fromRect(
+                              rect: _slotRect(i, focused, area),
+                              child: Offstage(
+                                offstage:
+                                    focused != null && focused != i,
+                                child: _buildSlot(i),
+                              ),
                             ),
-                          ),
-                        ),
-                      ),
-                      if (focused != null)
-                        // Build 33: tela cheia limpa — sem o
-                        // respiro de 6 da grade; o quadrado aberto
-                        // grande ocupa a área toda e só a barra de
-                        // baixo fica. A grade mantém o respiro.
-                        Positioned.fill(
-                          child: _buildSlot(focused, fullscreen: true),
-                        ),
-                    ],
+                        ],
+                      );
+                    },
                   );
                 }),
               ),
@@ -258,10 +248,9 @@ class _QuadPageState extends State<QuadPage> {
         e.value!.peerId == peerId &&
         e.value!.displayIndex == monitor);
     if (outro.isNotEmpty) {
+      // Build 35: sem aviso e sem escolha — abre aquele quadrado.
       _model.selectedIndex.value = outro.first.key;
       _model.focusedIndex.value = outro.first.key;
-      showToast(
-          'Monitor ${monitor + 1} já estava no quadrado ${outro.first.key + 1} — abri ele em tela cheia.');
       return;
     }
     _model.setSlot(
@@ -519,7 +508,7 @@ class _QuadPageState extends State<QuadPage> {
                   style: TextStyle(color: Colors.white)),
               onTap: () {
                 Navigator.of(sheetContext).pop();
-                _showSlotSheet(index);
+                _trocarTelaAutomatico(index);
               },
             ),
             ListTile(
@@ -547,40 +536,42 @@ class _QuadPageState extends State<QuadPage> {
     );
   }
 
-  Widget _buildRow(int a, int b) {
-    return Row(
-      children: [
-        Expanded(child: _buildSlot(a)),
-        const SizedBox(width: 6),
-        Expanded(child: _buildSlot(b)),
-      ],
+  /// Retângulo do quadrado: grade 2x2 com respiro, ou a área
+  /// toda quando ele está aberto grande (build 35 — a célula não
+  /// muda de lugar na árvore, só de tamanho).
+  Rect _slotRect(int index, int? focused, Size area) {
+    if (focused == index) return Offset.zero & area;
+    const pad = 6.0;
+    const gap = 6.0;
+    final w = (area.width - pad * 2 - gap) / 2;
+    final h = (area.height - pad * 2 - gap) / 2;
+    final col = index % 2;
+    final row = index ~/ 2;
+    return Rect.fromLTWH(
+      pad + col * (w + gap),
+      pad + row * (h + gap),
+      w,
+      h,
     );
   }
 
-  Widget _buildSlot(int index, {bool fullscreen = false}) {
-    // O quadrado em tela cheia sai da grade (a célula dele está na
-    // camada de cima, com a mesma chave global). Nunca a mesma chave
-    // em dois lugares ao mesmo tempo.
-    if (!fullscreen && _model.focusedIndex.value == index) {
-      return Container(color: MyTheme.hudBg);
-    }
+  Widget _buildSlot(int index) {
     final spec = _model.slots[index];
     if (spec == null) {
       return _buildEmptySlot(index);
     }
     // A chave global inclui cliente + monitor + geração: trocar o
-    // quadrado remonta só ele. Na tela cheia é a MESMA célula (mesma
-    // chave global), só muda de lugar na árvore — a sessão não
-    // reconecta ao abrir/fechar a tela cheia.
+    // quadrado remonta só ele. Abrir/voltar da tela grande NÃO
+    // remonta nem muda a célula de lugar (build 35): a sessão e a
+    // imagem continuam as mesmas, só o retângulo cresce.
     return QuadCell(
       key: _keyFor(index, spec),
       index: index,
       spec: spec,
       model: _model,
-      // Build 28: todos ao mesmo tempo, sem escalonar. Quem já está
-      // aquecido no pool aparece com imagem na hora.
       startDelay: Duration.zero,
-      onChangeSlot: () => _showSlotSheet(index),
+      // Build 35: trocar tela é automático, sem folha de escolha.
+      onChangeSlot: () => _trocarTelaAutomatico(index),
       onActionsReady: (i, actions) {
         if (actions == null) {
           _cellActions.remove(i);
@@ -589,6 +580,77 @@ class _QuadPageState extends State<QuadPage> {
         }
       },
     );
+  }
+
+  /// Build 35: "Trocar tela" sem pedir escolha — avança sozinho
+  /// para o próximo monitor do mesmo cliente que ainda não está
+  /// em outro quadrado. Quadrado vazio ganha a próxima tela livre
+  /// automaticamente. Ele não quer escolher tela: automático.
+  void _trocarTelaAutomatico(int index) {
+    final atual = _model.slots[index];
+    if (atual == null) {
+      _adicionarAutomatico(index);
+      return;
+    }
+    final total = atual.peerId == widget.peerId
+        ? (widget.displayCount < 1 ? 1 : widget.displayCount)
+        : 4;
+    for (var passo = 1; passo <= total; passo++) {
+      final monitor = (atual.displayIndex + passo) % total;
+      final ocupado = _model.slots.asMap().entries.any((e) =>
+          e.key != index &&
+          e.value != null &&
+          e.value!.peerId == atual.peerId &&
+          e.value!.displayIndex == monitor);
+      if (ocupado) continue;
+      _model.setSlot(
+        index,
+        QuadSlotSpec(
+          peerId: atual.peerId,
+          peerName: atual.peerName,
+          displayIndex: monitor,
+        ),
+      );
+      return;
+    }
+    showToast('Todas as telas deste cliente já estão no quad.');
+  }
+
+  /// Build 35: quadrado vazio recebe a próxima tela livre sem
+  /// folha de escolha: primeiro um monitor do cliente atual que
+  /// ainda não está no quad; depois o primeiro cliente cadastrado
+  /// que ainda não está no quad.
+  Future<void> _adicionarAutomatico(int index) async {
+    final total = widget.displayCount < 1 ? 1 : widget.displayCount;
+    for (var monitor = 0; monitor < total; monitor++) {
+      final ocupado = _model.slots.any((s) =>
+          s != null &&
+          s.peerId == widget.peerId &&
+          s.displayIndex == monitor);
+      if (ocupado) continue;
+      _model.setSlot(
+        index,
+        QuadSlotSpec(
+          peerId: widget.peerId,
+          peerName: widget.peerName,
+          displayIndex: monitor,
+        ),
+      );
+      return;
+    }
+    final clients = await DvrClientRegistry().load();
+    if (!mounted) return;
+    for (final client in clients) {
+      final ocupado =
+          _model.slots.any((s) => s != null && s.peerId == client.id);
+      if (ocupado) continue;
+      _model.setSlot(
+        index,
+        QuadSlotSpec(peerId: client.id, peerName: client.name),
+      );
+      return;
+    }
+    showToast('Todas as telas já estão no quad.');
   }
 
   /// Quadrado virtual vazio: águia + botão para colocar uma tela.
@@ -627,202 +689,11 @@ class _QuadPageState extends State<QuadPage> {
                 'Adicionar tela',
                 style: TextStyle(color: MyTheme.hudBg),
               ),
-              onPressed: () => _showSlotSheet(index),
+              onPressed: () => _adicionarAutomatico(index),
             ),
           ],
         ),
       ),
     );
-  }
-
-  /// Folha para escolher o que entra no quadrado: monitor do cliente
-  /// atual, cliente cadastrado na grade DVR ou ID digitado, sempre com
-  /// o monitor escolhido (Monitor 1 a 4).
-  Future<void> _showSlotSheet(int index) async {
-    final clients = await DvrClientRegistry().load();
-    if (!mounted) return;
-    var monitor = 0;
-    final idController = TextEditingController();
-    final nameController = TextEditingController();
-
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: MyTheme.hudPanel,
-      isScrollControlled: true,
-      builder: (sheetContext) {
-        return StatefulBuilder(
-          builder: (sheetContext, setSheetState) {
-            void choose(QuadSlotSpec spec) {
-              final chosen = spec.copyWith(displayIndex: monitor);
-              // Build 30: tela que já está em outro quadrado não
-              // trava mais — fecha a folha e abre aquele quadrado.
-              final outro = _model.slots.asMap().entries.where((e) =>
-                  e.key != index &&
-                  e.value != null &&
-                  e.value!.peerId == chosen.peerId &&
-                  e.value!.displayIndex == chosen.displayIndex);
-              if (outro.isNotEmpty) {
-                Navigator.of(sheetContext).pop();
-                _model.selectedIndex.value = outro.first.key;
-                _model.focusedIndex.value = outro.first.key;
-                showToast(
-                    'Essa tela já estava no quadrado ${outro.first.key + 1} — abri ele em tela cheia.');
-                return;
-              }
-              final atual = _model.slots[index];
-              if (atual != null &&
-                  atual.peerId == chosen.peerId &&
-                  atual.displayIndex == chosen.displayIndex) {
-                Navigator.of(sheetContext).pop();
-                _model.focusedIndex.value = index;
-                return;
-              }
-              _model.setSlot(index, chosen);
-              Navigator.of(sheetContext).pop();
-            }
-
-            return SafeArea(
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: 16,
-                  right: 16,
-                  top: 16,
-                  bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 16,
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Qual tela entra neste quadrado?',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Monitor',
-                        style: TextStyle(color: Colors.white70, fontSize: 13),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          for (var i = 0; i < 4; i++)
-                            ChoiceChip(
-                              label: Text('Monitor ${i + 1}'),
-                              selected: monitor == i,
-                              onSelected: (_) =>
-                                  setSheetState(() => monitor = i),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      ListTile(
-                        leading: const Icon(Icons.tv, color: Colors.white70),
-                        title: Text(
-                          widget.peerName,
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                        subtitle: const Text(
-                          'Cliente da sessão atual',
-                          style: TextStyle(color: Colors.white54),
-                        ),
-                        onTap: () => choose(QuadSlotSpec(
-                          peerId: widget.peerId,
-                          peerName: widget.peerName,
-                        )),
-                      ),
-                      if (clients.isNotEmpty) ...[
-                        const Divider(color: Colors.white24),
-                        const Text(
-                          'Clientes cadastrados',
-                          style:
-                              TextStyle(color: Colors.white70, fontSize: 13),
-                        ),
-                        for (final client in clients)
-                          ListTile(
-                            leading: const Icon(Icons.computer,
-                                color: Colors.white70),
-                            title: Text(
-                              client.name,
-                              style: const TextStyle(color: Colors.white),
-                            ),
-                            subtitle: Text(
-                              client.displayId,
-                              style: const TextStyle(color: Colors.white54),
-                            ),
-                            onTap: () => choose(QuadSlotSpec(
-                              peerId: client.id,
-                              peerName: client.name,
-                            )),
-                          ),
-                      ],
-                      const Divider(color: Colors.white24),
-                      const Text(
-                        'Outro cliente pelo ID',
-                        style: TextStyle(color: Colors.white70, fontSize: 13),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: idController,
-                        keyboardType: TextInputType.number,
-                        style: const TextStyle(color: Colors.white),
-                        decoration: const InputDecoration(
-                          labelText: 'ID do cliente',
-                          labelStyle: TextStyle(color: Colors.white54),
-                        ),
-                      ),
-                      TextField(
-                        controller: nameController,
-                        style: const TextStyle(color: Colors.white),
-                        decoration: const InputDecoration(
-                          labelText: 'Nome (opcional)',
-                          labelStyle: TextStyle(color: Colors.white54),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: MyTheme.hudCyan,
-                          ),
-                          onPressed: () {
-                            final id = idController.text
-                                .replaceAll(RegExp(r'\D'), '');
-                            if (!DvrClientRegistry.isValidId(id)) {
-                              showToast(
-                                  'Confira o ID: só números, sem zero na frente (ex.: 36 569 852).');
-                              return;
-                            }
-                            final name = nameController.text.trim();
-                            choose(QuadSlotSpec(
-                              peerId: id,
-                              peerName: name.isEmpty
-                                  ? DvrClientRegistry.formatId(id)
-                                  : name,
-                            ));
-                          },
-                          child: const Text(
-                            'Conectar neste quadrado',
-                            style: TextStyle(color: MyTheme.hudBg),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-    idController.dispose();
-    nameController.dispose();
   }
 }
