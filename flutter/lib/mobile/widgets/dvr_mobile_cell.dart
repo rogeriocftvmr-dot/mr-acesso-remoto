@@ -118,6 +118,11 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   ui.Image? _lastFrame;
   ui.Image? _lastFrameSource;
 
+  /// Build 37: já houve imagem alguma vez. Depois disso NUNCA
+  /// mais overlay "Conectando" — voltar ao quad pinta o último
+  /// quadro e a sessão viva no pool assume, sem reconectar.
+  bool _everHadImage = false;
+
   /// Build 34: respiro do clone (igual ao quad). Clonar a cada
   /// quadro em cada quadro da grade era custo puro: o clone só
   /// serve de reserva para abrir/voltar sem preto. No listener
@@ -231,7 +236,6 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// sem a espera, o primeiro clique dispararia e dois toques
   /// nunca voltariam à grade. Toque longe do anterior não espera:
   /// o anterior clica na hora e o novo vira o pendente.
-  static const Duration _doubleTapWindow = Duration(milliseconds: 450);
   static const double _doubleTapSlop = 72;
   Offset? _pendingTapPos;
   DateTime? _pendingTapAt;
@@ -388,6 +392,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// clone bom.
   void _captureLastFrame({bool force = false}) {
     final image = _ffi?.imageModel.image;
+    if (image != null) _everHadImage = true;
     if (image == null || identical(image, _lastFrameSource)) return;
     final now = DateTime.now();
     final lastCloneAt = _lastCloneAt;
@@ -449,8 +454,9 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _model.focusedCellId.value = _client.id;
   }
 
-  /// Dois toques na tela cheia voltam à grade pelo mesmo caminho,
-  /// sem preto e sem desconectar.
+  /// Build 37: voltar à grade é SÓ pelo botão voltar do
+  /// aparelho ou pelo botão de grade da barra (página). Dois
+  /// toques na tela grande NÃO voltam — abre grande e fica.
   void _closeFullscreen() {
     _captureLastFrame(force: true);
     _entry?.setPerfMode(focused: false, visible: true);
@@ -563,9 +569,11 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     // retângulo — no cover ele passa das bordas da caixa e o
     // deslocamento do corte entra na conta, então o ponto
     // tocado continua sendo o ponto clicado.
-    final scale = _focused
-        ? math.max(box.width / remote.width, box.height / remote.height)
-        : math.min(box.width / remote.width, box.height / remote.height);
+    // Build 37: cover SEMPRE (grade e tela grande) — a imagem
+    // preenche o quadrado grande de ponta a ponta, sem faixa
+    // preta dentro dele, corte mínimo centrado, sem distorcer.
+    final scale =
+        math.max(box.width / remote.width, box.height / remote.height);
     final w = remote.width * scale;
     final h = remote.height * scale;
     return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
@@ -809,35 +817,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     } else if (!_rightClicked) {
-      // Build 32: dois toques voltam à grade sem reconectar.
-      // Conta como dois toques se o segundo encostou dentro da
-      // janela de 450 ms depois de soltar o primeiro e perto dele
-      // (72 px); soltar pode demorar um pouco sem perder o gesto.
-      final pos = event.localPosition;
-      final pendingPos = _pendingTapPos;
-      final pendingAt = _pendingTapAt;
-      final downAt = _downAt ?? DateTime.now();
-      final isDoubleTap = pendingPos != null &&
-          pendingAt != null &&
-          downAt.difference(pendingAt) <= _doubleTapWindow &&
-          (pos - pendingPos).distance <= _doubleTapSlop;
-      if (isDoubleTap) {
-        _discardPendingTap();
-        _closeFullscreen();
-      } else {
-        // Toque simples (ou longe/fora da janela): o pendente
-        // anterior clica já e este espera a janela pelo segundo
-        // toque antes de clicar.
-        _flushPendingTap();
-        _pendingTapPos = pos;
-        _pendingTapAt = DateTime.now();
-        _singleTapTimer = Timer(_doubleTapWindow, () {
-          if (!mounted) return;
-          _pendingTapPos = null;
-          _pendingTapAt = null;
-          _clickAtTap(pos);
-        });
-      }
+      // Build 37: dois toques na tela grande NÃO voltam à
+      // grade; clique sai na hora, sem espera de 450 ms.
+      _discardPendingTap();
+      _clickAtTap(event.localPosition);
     }
     _downPos = null;
     _downAt = null;
@@ -857,6 +840,53 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _downPos = null;
     _downAt = null;
     _rightClicked = false;
+  }
+
+  // Grade (build 37): toque simples seleciona; segundo toque
+  // rápido e perto abre grande.
+  DateTime? _gridLastTapUpAt;
+  Offset? _gridLastTapPos;
+  Offset? _gridDownPos;
+  DateTime? _gridDownAt;
+  int? _gridPointer;
+  bool _gridSelected = false;
+
+  void _onGridPointerDown(PointerDownEvent event) {
+    _gridSelected = true;
+    _gridPointer = event.pointer;
+    _gridDownPos = event.localPosition;
+    _gridDownAt = DateTime.now();
+    final last = _gridLastTapUpAt;
+    final lastPos = _gridLastTapPos;
+    if (last != null &&
+        lastPos != null &&
+        DateTime.now().difference(last) <=
+            const Duration(milliseconds: 600) &&
+        (event.localPosition - lastPos).distance <= _doubleTapSlop) {
+      _gridLastTapUpAt = null;
+      _gridLastTapPos = null;
+      _openFullscreen();
+    }
+  }
+
+  void _onGridPointerUp(PointerEvent event) {
+    if (event.pointer != _gridPointer || !_gridSelected) return;
+    _gridPointer = null;
+    final down = _gridDownPos;
+    final at = _gridDownAt;
+    _gridDownPos = null;
+    _gridDownAt = null;
+    if (down == null || at == null) return;
+    final quick =
+        DateTime.now().difference(at) <= const Duration(milliseconds: 350);
+    final still = (event.localPosition - down).distance <= 24;
+    if (quick && still && !_focused) {
+      _gridLastTapUpAt = DateTime.now();
+      _gridLastTapPos = event.localPosition;
+    } else if (!_focused) {
+      _gridLastTapUpAt = null;
+      _gridLastTapPos = null;
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1115,15 +1145,18 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
               // com último quadro, só o quadro estático, sem véu.
               if (hidden &&
                   _lastFrame == null &&
+                  !_everHadImage &&
                   _ffi?.imageModel.image == null)
                 IgnorePointer(child: _buildConnectingOverlay())
-              else if (!hidden && _ffi == null && _lastFrame == null)
+              else if (!hidden && _ffi == null && _lastFrame == null && !_everHadImage)
                 IgnorePointer(child: _buildConnectingOverlay())
               else if (!hidden && _ffi != null)
                 AnimatedBuilder(
                   animation: _ffi!.imageModel,
                   builder: (context, _) =>
-                      _ffi!.imageModel.image == null && _lastFrame == null
+                      _ffi!.imageModel.image == null &&
+                              _lastFrame == null &&
+                              !_everHadImage
                           ? IgnorePointer(child: _buildConnectingOverlay())
                           : const SizedBox.shrink(),
                 ),
@@ -1202,14 +1235,14 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
         child: image,
       );
     }
-    // Na grade: tocar abre em tela cheia, não clica no cliente.
-    // Build 31: Listener bruto — abre no encostar, sem esperar o
-    // reconhecedor de toque disputar com as camadas por cima.
-    // Build 32: continua um toque só (dois toques aqui atrasaria
-    // a abertura que ele aprovou); dois toques é para voltar.
+    // Na grade (build 37): toque simples só seleciona, dois
+    // toques abrem grande e ficam — igual ao quad, sem brigar
+    // com o gesto. Listener bruto, sem reconhecedor disputando.
     return Listener(
       behavior: HitTestBehavior.opaque,
-      onPointerDown: (_) => _openFullscreen(),
+      onPointerDown: _onGridPointerDown,
+      onPointerUp: _onGridPointerUp,
+      onPointerCancel: _onGridPointerUp,
       child: image,
     );
   }
@@ -1374,11 +1407,10 @@ class _DvrImagePainter extends CustomPainter {
         !identical(fallback, img)) {
       _drawImage(canvas, size, fallback!);
     }
-    final scale = math.min(size.width / img.width, size.height / img.height);
-    final w = img.width * scale;
-    final h = img.height * scale;
-    final dst = Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
     if (!framed) return;
+    // Build 37: moldura na borda do quadrado grande (a imagem
+    // cover já preenche o quadrado todo).
+    final dst = Offset.zero & size;
     // Moldura HUD em volta da imagem enquadrada (só na grade).
     canvas.drawRRect(
       RRect.fromRectAndRadius(dst.deflate(0.75), const Radius.circular(4)),
@@ -1401,9 +1433,9 @@ class _DvrImagePainter extends CustomPainter {
       // tela grande cover (math.max) de ponta a ponta, corte
       // mínimo centrado, sem esticar. Mesmo retângulo do toque
       // e do cursor (_fitRectSize).
-      final scale = fullscreen
-          ? math.max(size.width / img.width, size.height / img.height)
-          : math.min(size.width / img.width, size.height / img.height);
+      // Build 37: cover sempre, igual ao _fitRectSize.
+      final scale =
+          math.max(size.width / img.width, size.height / img.height);
       final w = img.width * scale;
       final h = img.height * scale;
       // Build 35: MESMO desenho da sessão única direta, que abre
