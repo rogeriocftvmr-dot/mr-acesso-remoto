@@ -292,10 +292,15 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
             ? null
             : FloatingActionButton(
                 mini: true,
-                backgroundColor: MyTheme.hudCyan,
+                // Build 38: sem faixa/botao azul sobre a imagem
+                // (pedido dele: "podia ser transparente").
+                backgroundColor: Colors.transparent,
+                elevation: 0,
                 tooltip: 'Mostrar barra de funções',
                 onPressed: () => setState(() => _showBar = true),
-                child: Icon(Icons.expand_less, color: MyTheme.hudBg),
+                child: const Icon(Icons.expand_less,
+                    color: Colors.white70,
+                    shadows: [Shadow(color: Colors.black87, blurRadius: 4)]),
               ),
         // Build 30: barra de funções igual à da sessão única e à
         // do quad, também no Painel DVR.
