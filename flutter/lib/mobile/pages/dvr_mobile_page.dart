@@ -17,6 +17,7 @@ import '../../models/mr_session_pool.dart';
 import '../../update/mr_update.dart';
 import '../mr_keepalive.dart';
 import '../widgets/dvr_clients_sheet.dart';
+import '../widgets/mr_cursor_overlay.dart';
 import '../widgets/dvr_mobile_cell.dart';
 import 'quad_page.dart';
 
@@ -508,6 +509,16 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
                 Navigator.of(sheetContext).pop();
                 actions.toggleMouseMode();
               },
+            ),
+            ListTile(
+              leading: const Icon(Icons.zoom_in, color: Colors.white70),
+              title: const Text('Mouse maior', style: TextStyle(color: Colors.white)),
+              onTap: () { MrCursorPrefs.bigger(); showToast('Mouse maior'); },
+            ),
+            ListTile(
+              leading: const Icon(Icons.zoom_out, color: Colors.white70),
+              title: const Text('Mouse menor', style: TextStyle(color: Colors.white)),
+              onTap: () { MrCursorPrefs.smaller(); showToast('Mouse menor'); },
             ),
             ListTile(
               leading: const Icon(Icons.mouse, color: Colors.white70),
