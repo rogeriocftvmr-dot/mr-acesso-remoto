@@ -764,6 +764,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                 }),
                               ),
                             ]) +
+                  // Build 39: telefone DE VOLTA na barra (estava
+                  // escondido atras do chat). So pelo botao, com
+                  // permissao do cliente; nunca mic automatico.
+                  IconButton(
+                    color: Colors.white,
+                    icon: const Icon(Icons.call),
+                    tooltip: 'Ligação de voz',
+                    onPressed: () =>
+                        bind.sessionRequestVoiceCall(sessionId: sessionId),
+                  ),
                   (isWeb
                       ? []
                       : <Widget>[
@@ -1086,11 +1096,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       VoiceCallStatus.connected
     ].contains(gFFI.chatModel.voiceCallStatus.value);
     final menus = [
-      makeTextMenu('Text chat', Icon(Icons.message, color: MyTheme.hudCyan),
+      makeTextMenu('Conversa por texto', Icon(Icons.message, color: MyTheme.hudCyan),
           () => onPressedTextChat(widget.id)),
       isInVoice
           ? makeTextMenu(
-              'End voice call',
+              'Encerrar ligação',
               SvgPicture.asset(
                 'assets/call_wait.svg',
                 colorFilter:
@@ -1099,7 +1109,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onPressEndVoiceCall,
               labelStyle: TextStyle(color: Colors.redAccent))
           : makeTextMenu(
-              'Voice call',
+              'Ligação de voz',
               SvgPicture.asset(
                 'assets/call_wait.svg',
                 colorFilter: ColorFilter.mode(MyTheme.hudCyan, BlendMode.srcIn),
