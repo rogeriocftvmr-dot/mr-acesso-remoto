@@ -21,6 +21,7 @@ import '../../models/quad_transfer.dart';
 import '../../common/widgets/quad_transfer_sheet.dart';
 import '../mr_keepalive.dart';
 import '../widgets/quad_cell.dart';
+import '../widgets/mr_cursor_overlay.dart';
 import '../../update/mr_update.dart';
 
 /// Quad de 4 telas aberto de dentro de uma sessão.
@@ -442,6 +443,16 @@ class _QuadPageState extends State<QuadPage> {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.zoom_in, color: Colors.white70),
+              title: const Text('Mouse maior', style: TextStyle(color: Colors.white)),
+              onTap: () { MrCursorPrefs.bigger(); showToast('Mouse maior'); },
+            ),
+            ListTile(
+              leading: const Icon(Icons.zoom_out, color: Colors.white70),
+              title: const Text('Mouse menor', style: TextStyle(color: Colors.white)),
+              onTap: () { MrCursorPrefs.smaller(); showToast('Mouse menor'); },
+            ),
+            ListTile(
               leading: const Icon(Icons.mouse, color: Colors.white70),
               title: const Text('Clique esquerdo',
                   style: TextStyle(color: Colors.white)),
@@ -505,6 +516,18 @@ class _QuadPageState extends State<QuadPage> {
               onTap: () {
                 Navigator.of(sheetContext).pop();
                 _model.focusedIndex.value = focused ? null : index;
+              },
+            ),
+            // Build 39: ligacao de voz no menu; voz do tecnico SO
+            // pelo botao com permissao do cliente, nunca automatica.
+            ListTile(
+              leading: const Icon(Icons.call, color: Colors.white70),
+              title: const Text('Ligação de voz', style: TextStyle(color: Colors.white)),
+              subtitle: const Text('Pede permissão ao cliente para falar',
+                  style: TextStyle(color: Colors.white54)),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                bind.sessionRequestVoiceCall(sessionId: gFFI.sessionId);
               },
             ),
             ListTile(
