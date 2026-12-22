@@ -367,7 +367,10 @@ class _QuadCellState extends State<QuadCell> {
       // Build 34: troca de foco força o clone (sem o respiro de
       // 300 ms) em TODOS os quadrados: quem abre, quem volta e
       // quem fica escondido guardam o quadro exato deste instante.
-      _captureLastFrame(force: true);
+      // Build 39: clone forcado so em quem abre/volta (leveza).
+      if (index == null || index == widget.index) {
+        _captureLastFrame(force: true);
+      }
       if (index != widget.index && _keyboardOpen) _closeKeyboard();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _applyFocusPolicy();
@@ -687,7 +690,10 @@ class _QuadCellState extends State<QuadCell> {
         (ffi.cursorModel.offset.dx < -9000
             ? Offset(originX + remoteW / 2, originY + remoteH / 2)
             : ffi.cursorModel.offset);
-    const gain = 1.7;
+    // Build 39: cursor mais rapido, aceleracao pela velocidade
+    // do dedo, sem timer/throttle — cada movimento manda na hora.
+    final speed = deltaLocal.distance;
+    final gain = 2.4 + (speed > 18 ? 1.2 : (speed > 8 ? 0.6 : 0.0));
     final next = Offset(
       (current.dx + deltaLocal.dx / fit.width * remoteW * gain)
           .clamp(originX, originX + remoteW - 1),
@@ -1160,7 +1166,10 @@ class _QuadCellState extends State<QuadCell> {
           if (_status.value == DvrCellStatus.needsPassword) {
             return _buildPasswordBody(_spec.label);
           }
-          if (_status.value == DvrCellStatus.error) {
+          // Build 39: ja houve imagem = nunca corpo de erro/
+          // vermelho por cima ao voltar ao quad.
+          if (_status.value == DvrCellStatus.error &&
+              !_everHadImage && _lastFrame == null) {
             final err = _cellError.value;
             return _buildStateBody(
               err == null ? 'Erro de conexão' : '${err.title}\n${err.text}',
@@ -1168,7 +1177,8 @@ class _QuadCellState extends State<QuadCell> {
               onAction: _retry,
             );
           }
-          if (_status.value == DvrCellStatus.noProgress) {
+          if (_status.value == DvrCellStatus.noProgress &&
+              !_everHadImage && _lastFrame == null) {
             return _buildStateBody(
               'Não conectou',
               actionLabel: 'Tentar de novo',
@@ -1188,6 +1198,7 @@ class _QuadCellState extends State<QuadCell> {
                     ffi: _ffi!,
                     bodySize: _bodySize,
                     fitRect: _fitRect,
+                    fitRectSize: _fitRectSize,
                     localRemotePos: _cursorRemotePos,
                   ),
                 ),
