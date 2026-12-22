@@ -55,6 +55,9 @@ class MrWarmSession {
   final RxnString waitText = RxnString();
   bool wrongPassword = false;
   DateTime? firstImageAt;
+  /// Build 39: ja houve imagem (sobrevive a reconexao): depois
+  /// disso nada de Conectando nem erro por cima do ultimo quadro.
+  bool everHadImage = false;
   bool audioMutedByCell = false;
 
   /// A célula adotante registra aqui o que fazer na primeira imagem
@@ -139,7 +142,7 @@ class MrWarmSession {
     // verdade morria dentro da reconexão automática.
     debugPrint(
         'MR pool: start $peerId monitor ${displayIndex + 1} token=${connToken != null && connToken.isNotEmpty}');
-    status.value = DvrCellStatus.connecting;
+    if (!everHadImage) status.value = DvrCellStatus.connecting;
     waitText.value = null;
     firstImageAt = null;
     audioMutedByCell = false;
@@ -181,6 +184,7 @@ class MrWarmSession {
       if (_closed || _ffi != ffi) return;
       debugPrint('MR pool: primeira imagem $peerId monitor ${displayIndex + 1}');
       firstImageAt = DateTime.now();
+      everHadImage = true;
       waitText.value = null;
       status.value = DvrCellStatus.connected;
       _attempts = 0;
