@@ -160,10 +160,15 @@ class _QuadPageState extends State<QuadPage> {
             ? null
             : FloatingActionButton(
                 mini: true,
-                backgroundColor: MyTheme.hudCyan,
+                // Build 38: sem faixa/botao azul sobre a imagem
+                // (pedido dele: "podia ser transparente").
+                backgroundColor: Colors.transparent,
+                elevation: 0,
                 tooltip: 'Mostrar barra de funções',
                 onPressed: () => setState(() => _showBar = true),
-                child: Icon(Icons.expand_less, color: MyTheme.hudBg),
+                child: const Icon(Icons.expand_less,
+                    color: Colors.white70,
+                    shadows: [Shadow(color: Colors.black87, blurRadius: 4)]),
               ),
         bottomNavigationBar: _showBar ? _buildFunctionBar() : null,
         body: SafeArea(
@@ -654,7 +659,10 @@ class _QuadPageState extends State<QuadPage> {
 
   /// Quadrado virtual vazio: águia + botão para colocar uma tela.
   Widget _buildEmptySlot(int index) {
-    return Container(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _adicionarAutomatico(index),
+      child: Container(
       decoration: BoxDecoration(
         color: MyTheme.hudPanel, // build 27
         border: Border.all(color: MyTheme.hudBorderCyan, width: 1.0),
@@ -679,19 +687,15 @@ class _QuadPageState extends State<QuadPage> {
               style: TextStyle(color: Colors.white70, fontSize: 14),
             ),
             const SizedBox(height: 10),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: MyTheme.hudCyan,
-              ),
-              icon: Icon(Icons.add, color: MyTheme.hudBg),
-              label: const Text(
-                'Adicionar tela',
-                style: TextStyle(color: MyTheme.hudBg),
-              ),
-              onPressed: () => _adicionarAutomatico(index),
+            // Build 38: sem botao azul sobre o quad; texto
+            // transparente e o quadrado vazio inteiro e o toque.
+            const Text(
+              '+ Adicionar tela',
+              style: TextStyle(color: Colors.white70, fontSize: 14),
             ),
           ],
         ),
+      ),
       ),
     );
   }
