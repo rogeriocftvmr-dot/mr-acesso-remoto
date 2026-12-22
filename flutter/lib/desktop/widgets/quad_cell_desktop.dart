@@ -149,14 +149,11 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     if (ffi.inputModel.relativeMouseMode.value) {
       ffi.inputModel.setRelativeMouseMode(false);
     }
-    // 4 fluxos ao mesmo tempo: fora do quadrado ampliado, qualidade
-    // baixa para o notebook aguentar (o técnico pode subir depois).
-    if (!_isFocused) {
-      bind.sessionSetImageQuality(
-        sessionId: ffi.sessionId,
-        value: kRemoteImageQualityLow,
-      );
-    }
+    // Build 39: NUNCA qualidade baixa (envenena QoS global do
+    // host, quadrados pretos no PC — causa da build 31 no celular).
+    bind.sessionSetImageQuality(
+        sessionId: ffi.sessionId, value: kRemoteImageQualityBalanced);
+    bind.sessionRefresh(sessionId: ffi.sessionId, display: _spec.displayIndex);
     if (!_isSelected) _muteAudio(ffi);
   }
 
@@ -209,7 +206,7 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
           },
           child: Container(
             decoration: BoxDecoration(
-              color: Colors.black,
+              color: MyTheme.hudPanel,
               border: Border.all(
                 color: selected
                     ? MyTheme.accent
@@ -406,6 +403,18 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
             bottom: 0,
             child: MrQuadTransferOverlay(cellIndex: widget.index),
           ),
+          if (_status.value == DvrCellStatus.connecting)
+            const Positioned.fill(
+              child: IgnorePointer(
+                child: Center(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    CircularProgressIndicator(color: MyTheme.hudCyan),
+                    SizedBox(height: 10),
+                    Text('Conectando…', style: TextStyle(color: Colors.white)),
+                  ]),
+                ),
+              ),
+            ),
           if (_status.value == DvrCellStatus.noProgress)
             Positioned(
               left: 0,
