@@ -767,13 +767,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   // Build 39: telefone DE VOLTA na barra (estava
                   // escondido atras do chat). So pelo botao, com
                   // permissao do cliente; nunca mic automatico.
-                  IconButton(
-                    color: Colors.white,
-                    icon: const Icon(Icons.call),
-                    tooltip: 'Ligação de voz',
-                    onPressed: () =>
-                        bind.sessionRequestVoiceCall(sessionId: sessionId),
-                  ),
+                  [
+                    IconButton(
+                      color: Colors.white,
+                      icon: const Icon(Icons.call),
+                      tooltip: 'Ligação de voz',
+                      onPressed: () =>
+                          bind.sessionRequestVoiceCall(sessionId: sessionId),
+                    ),
+                  ] +
                   (isWeb
                       ? []
                       : <Widget>[
