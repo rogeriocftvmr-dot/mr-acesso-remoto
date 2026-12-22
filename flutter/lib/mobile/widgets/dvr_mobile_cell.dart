@@ -227,6 +227,20 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   Offset? _downPos;
   DateTime? _downAt;
   bool _dragging = false;
+  // Build 38: dedo mexeu alem da folga = arrasto de cursor,
+  // nunca clique ao soltar (correcao do Rogério em 21/12:
+  // "eu solto, ai ele abre tipo para copiar", "tá acionando
+  // sozinho"). Sem esta marca, o modo mouse arrastava o
+  // cursor e o soltar caia no clique esquerdo; e o timer
+  // de segurar (500 ms) nao era cancelado no arrasto do
+  // trackpad, entao pausar com o dedo abria o menu do
+  // clique direito sozinho.
+  bool _moved = false;
+  static const double _tapSlop = 14;
+  static const Duration _tapMaxDuration =
+      Duration(milliseconds: 400);
+  static const Duration _rightClickHold =
+      Duration(milliseconds: 800);
 
   /// Build 32: dois toques robustos na tela cheia. Janela de
   /// 450 ms entre soltar o primeiro toque e encostar o segundo
@@ -729,6 +743,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _downPos = event.localPosition;
     _downAt = DateTime.now();
     _dragging = false;
+    _moved = false;
     _rightClicked = false;
     // Build 32: encostou de novo com clique pendente — segura a
     // decisão até soltar (dois toques), segurar (clique direito)
@@ -737,8 +752,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     if (!_mouseMode) _moveTo(event.localPosition);
     // Segurar sem mexer = clique direito (no cursor, no modo mouse).
     _longPressTimer?.cancel();
-    _longPressTimer = Timer(const Duration(milliseconds: 500), () {
-      if (!mounted || _dragging || _pointers.length != 1) return;
+    _longPressTimer = Timer(_rightClickHold, () {
+      // Build 38: clique direito so segurar PARADO e intencional
+      // (800 ms, bem mais que um arrasto); se o dedo mexeu,
+      // _moved cancela aqui e no movimento.
+      if (!mounted || _moved || _dragging || _pointers.length != 1) {
+        return;
+      }
       // Toque anterior era clique de verdade: clica antes do
       // clique direito, na ordem em que ele tocou.
       _flushPendingTap();
@@ -755,7 +775,6 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     final previous = _pointers[event.pointer];
     _pointers[event.pointer] = event.localPosition;
     if (_pointers.length == 2 && previous != null) {
-      // Dois dedos: rola a página do cliente.
       _scrollAccum += event.localPosition.dy - previous.dy;
       while (_scrollAccum.abs() >= 24) {
         final step = _scrollAccum > 0 ? 1 : -1;
@@ -767,44 +786,27 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     if (_pointers.length != 1) return;
     final down = _downPos;
     if (down == null) return;
-    if (_mouseMode && _rightClicked && !_dragging) {
-      if ((event.localPosition - down).distance > 12) {
-        _dragging = true;
-        final pos = _cursorRemotePos.value;
-        if (pos != null) _ffi?.inputModel.moveMouse(pos.dx, pos.dy);
-        _ffi?.inputModel.tapDown(MouseButtons.left);
-      }
-      return;
-    }
-    if (_mouseMode && _dragging) {
-      if (previous != null) {
-        _moveCursorBy(event.localPosition - previous);
-      }
-      return;
-    }
-    if (_rightClicked) return;
-    if (_mouseMode && !_dragging) {
-      // Arrastar para movimentar o cursor não é segundo toque:
-      // o clique pendente sai já, com o cursor onde estava.
-      if (_pendingTapPos != null &&
-          (event.localPosition - down).distance > 24) {
-        _flushPendingTap();
-      }
-      if (previous != null) {
-        _moveCursorBy(event.localPosition - previous);
-      }
-      return;
-    }
-    if (!_dragging && (event.localPosition - down).distance > 10) {
-      // Mexeu: vira arrasto (botão esquerdo apertado onde começou).
-      // O clique pendente do toque anterior sai antes do arrasto.
+    // Build 38: mexeu alem da folga = arrasto. Cancela o clique
+    // direito de segurar e marca para o soltar NAO clicar.
+    if (!_moved && (event.localPosition - down).distance > _tapSlop) {
+      _moved = true;
       _longPressTimer?.cancel();
-      _flushPendingTap();
-      _dragging = true;
-      _moveTo(down);
-      _ffi?.inputModel.tapDown(MouseButtons.left);
     }
-    if (_dragging) _moveTo(event.localPosition);
+    // Depois do clique direito, mexer nao vira selecao/arrasto
+    // com botao apertado (era o "ele tá arrastando, piorou").
+    if (_rightClicked) return;
+    if (_mouseMode) {
+      // Trackpad: arrastar move SO o cursor, sem botao nenhum.
+      if (previous != null) {
+        _moveCursorBy(event.localPosition - previous);
+      }
+      return;
+    }
+    // Toque direto: arrastar tambem move so o cursor ate o dedo,
+    // sem botao apertado — nao arrasta janela nem selecao sem
+    // querer. Clicar e toque curto parado; direito e segurar
+    // parado; dois toques curtos sao clique duplo.
+    _moveTo(event.localPosition);
   }
 
   void _onPointerUp(PointerEvent event) {
@@ -812,16 +814,25 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _pointers.remove(event.pointer);
     _longPressTimer?.cancel();
     if (!wasSingle) return;
-    if (_dragging) {
-      if (!_mouseMode) _moveTo(event.localPosition);
-      _ffi?.inputModel.tapUp(MouseButtons.left);
-      _dragging = false;
-    } else if (!_rightClicked) {
-      // Build 37: dois toques na tela grande NÃO voltam à
-      // grade; clique sai na hora, sem espera de 450 ms.
+    final down = _downPos;
+    final at = _downAt;
+    final still = down != null &&
+        (event.localPosition - down).distance <= _tapSlop;
+    final quick = at != null &&
+        DateTime.now().difference(at) <= _tapMaxDuration;
+    if (!_moved && still && quick && !_rightClicked) {
+      // Toque curto parado = clique esquerdo na hora. Dois
+      // toques curtos = dois cliques (clique duplo, aprovado
+      // por ele: "da dois clicar, ta certinho") e NAO volta
+      // ao quad (build 37 mantida).
       _discardPendingTap();
       _clickAtTap(event.localPosition);
     }
+    // Build 38: arrastou e soltou = NENHUM clique, nenhum menu,
+    // nenhuma selecao. Segurou sem chegar no clique direito e
+    // soltou = tambem nada (nao e toque curto).
+    _dragging = false;
+    _moved = false;
     _downPos = null;
     _downAt = null;
     _rightClicked = false;
@@ -834,9 +845,9 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
     }
-    // Gesto interrompido pelo sistema: o toque já completado
-    // clica; o interrompido não vira meio dois-toques depois.
-    _flushPendingTap();
+    // Build 38: gesto interrompido nao clica nada.
+    _discardPendingTap();
+    _moved = false;
     _downPos = null;
     _downAt = null;
     _rightClicked = false;
@@ -1038,9 +1049,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// grade da barra de baixo; teclado/mouse/sessão completa moram
   /// na barra de baixo e no Mais opções dela.
   Widget _buildMiniBar() {
-    return Container(
-      // Build 31: barra sólida (sem translucidez sobre a imagem).
-      color: MyTheme.hudPanel,
+    // Build 38: igual ao quad — sem barra solida, sem relogio;
+    // nome pequeno transparente por cima da imagem inteira,
+    // icones discretos sem faixa.
+    return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
         children: [
@@ -1051,18 +1063,16 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
               _client.name,
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 13,
+                fontSize: 12,
                 fontWeight: FontWeight.bold,
+                shadows: [
+                  Shadow(color: Colors.black87, blurRadius: 4),
+                  Shadow(color: Colors.black54, blurRadius: 8),
+                ],
               ),
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          Obx(() => _sessionTime.value.isEmpty
-              ? const SizedBox.shrink()
-              : Text(
-                  _sessionTime.value,
-                  style: TextStyle(color: Colors.grey[400], fontSize: 12),
-                )),
           if (widget.slot.mounted)
             _miniBarButton(
               Icons.fullscreen,
