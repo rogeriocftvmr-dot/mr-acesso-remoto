@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../common.dart';
+import '../../models/platform_model.dart';
 import '../../models/model.dart';
 
 /// Seta de cursor desenhada por cima da imagem remota (quad e grade
@@ -29,6 +30,27 @@ import '../../models/model.dart';
 /// fixo em 26 px e no quadrado pequeno do quad ficava grandão,
 /// print do Rogério em 19/12): altura = 2,8% da largura da imagem,
 /// entre 14 (quadrado pequeno) e 22 (tela cheia) px lógicos.
+/// Build 39: tamanho do mouse escolhido pelo tecnico (maior/menor),
+/// guardado no aparelho, valendo em quad, DVR e tela grande.
+class MrCursorPrefs {
+  MrCursorPrefs._();
+  static const String _key = 'mr-cursor-scale';
+  static final ValueNotifier<double> scale = ValueNotifier<double>(_load());
+  static double _load() {
+    try {
+      final v = double.tryParse(bind.mainGetLocalOption(key: _key));
+      if (v != null) return v.clamp(0.7, 2.2).toDouble();
+    } catch (_) {}
+    return 1.3;
+  }
+  static void setScale(double v) {
+    scale.value = v.clamp(0.7, 2.2).toDouble();
+    try { bind.mainSetLocalOption(key: _key, value: scale.value.toString()); } catch (_) {}
+  }
+  static void bigger() => setScale(scale.value + 0.25);
+  static void smaller() => setScale(scale.value - 0.25);
+}
+
 class MrCursorOverlay extends StatelessWidget {
   final FFI ffi;
 
@@ -38,6 +60,8 @@ class MrCursorOverlay extends StatelessWidget {
   /// Retângulo onde a imagem remota aparece dentro da célula
   /// (o mesmo `_fitRect` do desenho e do toque).
   final Rect? Function(Size box, ui.Image image) fitRect;
+  /// Build 39: mesmo retangulo por tamanho, p/ cursor nascer visivel.
+  final Rect? Function(Size box, Size remote)? fitRectSize;
 
   /// Última posição remota mandada pelo dedo nesta célula
   /// (coordenada absoluta da tela do cliente), ou null.
@@ -48,6 +72,7 @@ class MrCursorOverlay extends StatelessWidget {
     required this.ffi,
     required this.bodySize,
     required this.fitRect,
+    this.fitRectSize,
     required this.localRemotePos,
   }) : super(key: key);
 
@@ -55,24 +80,32 @@ class MrCursorOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     return IgnorePointer(
       child: AnimatedBuilder(
-        animation: Listenable.merge([ffi.cursorModel, ffi.imageModel]),
+        // Build 39: NAO escuta imageModel (reconstruir a seta a cada
+        // quadro atrasava o cursor e pesava a volta ao quad).
+        animation: Listenable.merge([ffi.cursorModel, MrCursorPrefs.scale]),
         builder: (context, _) {
           return ValueListenableBuilder<Offset?>(
             valueListenable: localRemotePos,
             builder: (context, localPos, __) {
+              if (bodySize.isEmpty) return const SizedBox.shrink();
               final image = ffi.imageModel.image;
-              if (image == null || bodySize.isEmpty) {
+              final Rect? fit;
+              if (image != null) {
+                fit = fitRect(bodySize, image);
+              } else if (fitRectSize != null && ffi.ffiModel.rect != null) {
+                fit = fitRectSize!(bodySize,
+                    Size(ffi.ffiModel.rect!.width, ffi.ffiModel.rect!.height));
+              } else {
                 return const SizedBox.shrink();
               }
-              final fit = fitRect(bodySize, image);
               if (fit == null || fit.isEmpty) {
                 return const SizedBox.shrink();
               }
               final rect = ffi.ffiModel.rect;
               final originX = rect?.left ?? 0;
               final originY = rect?.top ?? 0;
-              final remoteW = rect?.width ?? image.width.toDouble();
-              final remoteH = rect?.height ?? image.height.toDouble();
+              final remoteW = rect?.width ?? image?.width.toDouble() ?? fit.width;
+              final remoteH = rect?.height ?? image?.height.toDouble() ?? fit.height;
               if (remoteW <= 0 || remoteH <= 0) {
                 return const SizedBox.shrink();
               }
@@ -100,7 +133,8 @@ class MrCursorOverlay extends StatelessWidget {
                     tip: local,
                     // Proporcional à imagem exibida, com piso e
                     // teto legíveis (build 33).
-                    height: (fit.width * 0.028).clamp(14.0, 22.0).toDouble(),
+                    height: ((fit.width * 0.028).clamp(14.0, 22.0) * MrCursorPrefs.scale.value)
+                      .clamp(10.0, 48.0).toDouble(),
                   ),
                 ),
               );
@@ -127,15 +161,20 @@ class _MrCursorPainter extends CustomPainter {
     final h = height;
     // Largura na mesma proporção da seta original (17/26).
     final w = h * 17 / 26;
+    // Build 39: seta DESLOCADA do dedo (corpo acima/esquerda),
+    // linha fina ate o ponto exato do clique. So o desenho anda.
+    final o = Offset(tip.dx - w * 0.55, tip.dy - h * 1.35);
     final path = Path()
-      ..moveTo(tip.dx, tip.dy)
-      ..lineTo(tip.dx, tip.dy + h)
-      ..lineTo(tip.dx + w * 0.42, tip.dy + h * 0.72)
-      ..lineTo(tip.dx + w * 0.62, tip.dy + h * 1.02)
-      ..lineTo(tip.dx + w * 0.82, tip.dy + h * 0.92)
-      ..lineTo(tip.dx + w * 0.60, tip.dy + h * 0.64)
-      ..lineTo(tip.dx + w, tip.dy + h * 0.64)
+      ..moveTo(o.dx, o.dy)
+      ..lineTo(o.dx, o.dy + h)
+      ..lineTo(o.dx + w * 0.42, o.dy + h * 0.72)
+      ..lineTo(o.dx + w * 0.62, o.dy + h * 1.02)
+      ..lineTo(o.dx + w * 0.82, o.dy + h * 0.92)
+      ..lineTo(o.dx + w * 0.60, o.dy + h * 0.64)
+      ..lineTo(o.dx + w, o.dy + h * 0.64)
       ..close();
+    canvas.drawLine(o, tip,
+        Paint()..strokeWidth = 1.2..color = MyTheme.hudCyan.withOpacity(0.8));
     // Build 31: sem brilho com blur (MaskFilter a cada movimento
     // do cursor, em cada quadrado, era custo puro). Halo ciano é
     // só um traço largo translúcido atrás da seta. Build 33: halo,
