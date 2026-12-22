@@ -66,8 +66,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         child: Column(
       children: [
         _buildTopBar(context),
+        // Build 39: primeira tela navegavel (rola em janela baixa).
         Expanded(
-          child: Padding(
+          child: SingleChildScrollView(
+            child: Padding(
             padding: const EdgeInsets.all(12),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -76,6 +78,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 if (!isIncomingOnly) const SizedBox(width: 12),
                 if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
               ],
+            ),
             ),
           ),
         ),
@@ -179,7 +182,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         border: Border(bottom: BorderSide(color: MyTheme.hudBorderCyan, width: 1)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Row(
+      // Build 39: barra rola na horizontal, botoes nao somem.
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
@@ -201,7 +207,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           ),
           const SizedBox(width: 12),
                          _buildLicensePill(context),
-                         const Spacer(),
+                         const SizedBox(width: 24),
 _buildStatusPill(context),
                          const SizedBox(width: 12),
                          _buildUpdatePill(context),
@@ -213,6 +219,7 @@ _buildStatusPill(context),
             onPressed: DesktopTabPage.onAddSetting,
           ),
         ],
+        ),
       ),
     );
   }
