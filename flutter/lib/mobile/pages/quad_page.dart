@@ -443,6 +443,12 @@ class _QuadPageState extends State<QuadPage> {
               },
             ),
             ListTile(
+              leading: Icon(actions.isFollowScreen() ? Icons.center_focus_strong : Icons.center_focus_weak, color: Colors.white70),
+              title: Text(actions.isFollowScreen() ? 'Tela acompanha o mouse (ligado)' : 'Tela fixa (mouse anda sozinho)', style: const TextStyle(color: Colors.white)),
+              subtitle: const Text('Toque para trocar: acompanhar ou ficar fixa', style: TextStyle(color: Colors.white54)),
+              onTap: () { actions.toggleFollowScreen(); Navigator.of(sheetContext).pop(); },
+            ),
+            ListTile(
               leading: const Icon(Icons.zoom_in, color: Colors.white70),
               title: const Text('Mouse maior', style: TextStyle(color: Colors.white)),
               onTap: () { MrCursorPrefs.bigger(); showToast('Mouse maior'); },
