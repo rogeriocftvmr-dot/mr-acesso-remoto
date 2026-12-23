@@ -124,6 +124,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   _RemotePageState(String id) {
     initSharedStates(id);
     gFFI.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
+    // Build 40: audio do cliente chegando no celular — garante
+    // disable-audio DESLIGADO na sessao sozinha (irma do quad
+    // nasce muda e a opcao podia ficar ligada aqui: ele nao
+    // escutou o retorno no teste de 23/12).
+    Future.delayed(const Duration(seconds: 2), () {
+      try {
+        final muted = bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: 'disable-audio');
+        if (muted) {
+          bind.sessionToggleOption(
+              sessionId: sessionId, value: 'disable-audio');
+        }
+      } catch (_) {}
+    });
     gFFI.dialogManager.loadMobileActionsOverlayVisible();
   }
 
@@ -910,6 +924,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ),
             ImagePaint(ffiModel: gFFI.ffiModel),
             _buildRemoteFrame(),
+            // Build 40: estado da ligacao visivel na tela —
+            // aguardando o cliente aceitar / falando / encerrar.
+            Positioned(
+              top: 10,
+              left: 10,
+              child: Obx(() {
+                final st = gFFI.chatModel.voiceCallStatus.value;
+                if (st == VoiceCallStatus.notStarted) {
+                  return const SizedBox.shrink();
+                }
+                final waiting = st == VoiceCallStatus.waitingForResponse;
+                return Material(
+                  color: MyTheme.hudPanel,
+                  borderRadius: BorderRadius.circular(24),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(24),
+                    onTap: () =>
+                        bind.sessionCloseVoiceCall(sessionId: sessionId),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(waiting ? Icons.ring_volume : Icons.call,
+                            color: MyTheme.hudCyan, size: 18),
+                        const SizedBox(width: 8),
+                        Text(
+                            waiting
+                                ? 'Aguardando o cliente aceitar a ligação… toque para cancelar'
+                                : 'Falando com o cliente — toque para encerrar',
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 13)),
+                      ]),
+                    ),
+                  ),
+                );
+              }),
+            ),
             Positioned(
               top: 10,
               right: 10,
@@ -1146,7 +1197,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         child: SingleChildScrollView(
             controller: ScrollController(),
             padding: EdgeInsets.symmetric(vertical: 10),
-            child: GestureHelp(
+            child: Column(children: [
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Text(
+                  'Gestos: toque curto clica. Dois toques curtos no mesmo lugar = clique duplo (abre pasta). Segurar um instante e arrastar = selecionar/arrastar com o botão apertado. Arrastar direto só move o mouse, sem clicar. Segurar parado = clique direito. Dois dedos deslizando = rolagem. Pinça = aproximar/afastar a tela. No quad, dois toques abrem a tela grande.',
+                  style: TextStyle(color: Colors.white, fontSize: 13),
+                ),
+              ),
+              GestureHelp(
               touchMode: gFFI.ffiModel.touchMode,
               onTouchModeChange: (t) {
                 gFFI.ffiModel.toggleTouchMode();
@@ -1155,7 +1214,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
               inputModel: gFFI.inputModel,
-            )));
+              ),
+            ])));
   }
 
   // * Currently mobile does not enable map mode
