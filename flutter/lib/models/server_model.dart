@@ -624,8 +624,8 @@ class ServerModel with ChangeNotifier {
   showVoiceCallDialog(Client client) {
     showClientDialog(
       client,
-      'Voice call',
-      'Do you accept?',
+      'Ligação de voz',
+      'O técnico quer falar com você. Aceitar?',
       'android_new_voice_call_tip',
       () => handleVoiceCall(client, false),
       () => handleVoiceCall(client, true),
@@ -762,10 +762,12 @@ class ServerModel with ChangeNotifier {
         _clients[index].inVoiceCall = client.inVoiceCall;
         _clients[index].incomingVoiceCall = client.incomingVoiceCall;
         if (client.incomingVoiceCall) {
-          if (isAndroid) {
-            showVoiceCallDialog(client);
-          } else {
-            // Has incoming phone call, let's set the window on top.
+          // Build 40: permissao da ligacao VISIVEL tambem no PC
+          // do cliente (antes so trazia a janela para frente,
+          // sem opcao de aceitar na tela — teste dele 23/12).
+          // Voz so depois do aceite; nunca mic automatico.
+          showVoiceCallDialog(client);
+          if (!isAndroid) {
             Future.delayed(Duration.zero, () {
               windowOnTop(null);
             });
