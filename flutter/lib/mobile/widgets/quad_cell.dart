@@ -64,6 +64,8 @@ class QuadCellActions {
   /// Build 30: troca mouse/trackpad <-> toque direto neste quadrado.
   final VoidCallback toggleMouseMode;
   final bool Function() isMouseMode;
+  final VoidCallback toggleFollowScreen;
+  final bool Function() isFollowScreen;
   final VoidCallback clickLeft;
   final VoidCallback clickRight;
   final VoidCallback scrollUp;
@@ -74,6 +76,8 @@ class QuadCellActions {
     required this.toggleKeyboard,
     required this.toggleMouseMode,
     required this.isMouseMode,
+    required this.toggleFollowScreen,
+    required this.isFollowScreen,
     required this.clickLeft,
     required this.clickRight,
     required this.scrollUp,
@@ -278,6 +282,15 @@ class _QuadCellState extends State<QuadCell> {
   DateTime? _pendingTapAt;
   bool _rightClicked = false;
   double _scrollAccum = 0;
+  // Build 40 (pedido dele 23/12, igual AnyDesk/TeamViewer):
+  // pinca aproxima, tela acompanha o mouse ou fica fixa.
+  double _zoom = 1;
+  Offset _pan = Offset.zero;
+  bool _followScreen = true;
+  double? _pinchStartDist;
+  double _pinchStartZoom = 1;
+  Offset? _twoFingerFocal;
+  int _twoFingerMode = 0; // 0 decidindo, 1 pinca, 2 rolagem
 
   QuadModel get _model => widget.model;
   QuadSlotSpec get _spec => widget.spec;
@@ -336,6 +349,8 @@ class _QuadCellState extends State<QuadCell> {
           if (mounted) setState(() => _mouseMode = !_mouseMode);
         },
         isMouseMode: () => _mouseMode,
+        toggleFollowScreen: () { if (mounted) setState(() => _followScreen = !_followScreen); },
+        isFollowScreen: () => _followScreen,
         clickLeft: () => _ffi?.inputModel.tap(MouseButtons.left),
         clickRight: () => _ffi?.inputModel.tap(MouseButtons.right),
         scrollUp: () => _ffi?.inputModel.scroll(-1),
@@ -613,11 +628,12 @@ class _QuadCellState extends State<QuadCell> {
     // Build 37: cover SEMPRE (grade e tela grande) — a imagem
     // preenche o quadrado grande de ponta a ponta, sem faixa
     // preta dentro dele, corte mínimo centrado, sem distorcer.
-    final scale =
-        math.max(box.width / remote.width, box.height / remote.height);
+    final scale = math.max(box.width / remote.width, box.height / remote.height) *
+        _zoom;
     final w = remote.width * scale;
     final h = remote.height * scale;
-    return Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
+    return Rect.fromLTWH(
+        (box.width - w) / 2 + _pan.dx, (box.height - h) / 2 + _pan.dy, w, h);
   }
 
   /// Tamanho da tela do cliente mesmo sem imagem decodificada
@@ -702,6 +718,7 @@ class _QuadCellState extends State<QuadCell> {
     );
     _cursorRemotePos.value = next;
     ffi.inputModel.moveMouse(next.dx, next.dy);
+    _followCursor(next, fit, originX, originY, remoteW, remoteH);
   }
 
   /// Clique onde o cursor está (modo mouse), sem mover para o dedo.
@@ -775,6 +792,55 @@ class _QuadCellState extends State<QuadCell> {
     }
   }
 
+
+  /// Build 40: tela acompanha o mouse (opcao ligada) — cursor
+  /// chegando na borda desce/sobe a imagem junto, para alcancar
+  /// o que esta cortado embaixo/em cima e navegar no zoom.
+  /// Desligada, a tela fica fixa e so o mouse anda.
+  void _followCursor(Offset remotePos, Rect fit, double originX,
+      double originY, double remoteW, double remoteH) {
+    if (!_followScreen || _bodySize.isEmpty) return;
+    final local = Offset(
+      fit.left + (remotePos.dx - originX) / remoteW * fit.width,
+      fit.top + (remotePos.dy - originY) / remoteH * fit.height,
+    );
+    const edge = 36.0;
+    var dx = 0.0, dy = 0.0;
+    if (local.dx < edge) dx = edge - local.dx;
+    if (local.dx > _bodySize.width - edge) {
+      dx = (_bodySize.width - edge) - local.dx;
+    }
+    if (local.dy < edge) dy = edge - local.dy;
+    if (local.dy > _bodySize.height - edge) {
+      dy = (_bodySize.height - edge) - local.dy;
+    }
+    if (dx == 0 && dy == 0) return;
+    // Pan limitado ao excesso da imagem (cover/zoom): nunca
+    // mostra vazio alem da tela do cliente.
+    final maxDx = math.max(0.0, (fit.width - _bodySize.width) / 2);
+    final maxDy = math.max(0.0, (fit.height - _bodySize.height) / 2);
+    final next = Offset(
+      (_pan.dx + dx).clamp(-maxDx, maxDx).toDouble(),
+      (_pan.dy + dy).clamp(-maxDy, maxDy).toDouble(),
+    );
+    if (next != _pan && mounted) setState(() => _pan = next);
+  }
+
+  /// Build 40: clique duplo de verdade — dois cliques colados
+  /// no mesmo ponto do cursor, sem depender da velocidade do
+  /// dedo dele (antes cada clique saia ao soltar o toque e o
+  /// intervalo passava da janela do Windows: pasta nao abria).
+  void _doubleClickAtTap(Offset pos) {
+    if (_mouseMode) {
+      _tapAtCursor(MouseButtons.left);
+      _tapAtCursor(MouseButtons.left);
+    } else {
+      _moveTo(pos);
+      _ffi?.inputModel.tap(MouseButtons.left);
+      _ffi?.inputModel.tap(MouseButtons.left);
+    }
+  }
+
   /// Clique do toque simples (no cursor, no modo mouse; onde
   /// tocou, no toque direto).
   void _clickAtTap(Offset pos) {
@@ -819,6 +885,11 @@ class _QuadCellState extends State<QuadCell> {
         _dragging = false;
       }
       _scrollAccum = 0;
+      final pts = _pointers.values.toList();
+      _pinchStartDist = (pts[0] - pts[1]).distance;
+      _pinchStartZoom = _zoom;
+      _twoFingerFocal = (pts[0] + pts[1]) / 2;
+      _twoFingerMode = 0;
       return;
     }
     if (_pointers.length > 1) return;
@@ -859,17 +930,44 @@ class _QuadCellState extends State<QuadCell> {
     final previous = _pointers[event.pointer];
     _pointers[event.pointer] = event.localPosition;
     if (_pointers.length == 2 && previous != null) {
-      _scrollAccum += event.localPosition.dy - previous.dy;
-      while (_scrollAccum.abs() >= 24) {
-        final step = _scrollAccum > 0 ? 1 : -1;
-        _ffi?.inputModel.scroll(step);
-        _scrollAccum -= step * 24;
+      // Build 40: dois dedos — afastar/juntar = pinca (zoom);
+      // deslizar juntos para cima/baixo = rolagem (roda do
+      // mouse). A decisao sai do primeiro movimento claro.
+      final pts = _pointers.values.toList();
+      final dist = (pts[0] - pts[1]).distance;
+      final focal = (pts[0] + pts[1]) / 2;
+      final startDist = _pinchStartDist ?? dist;
+      final lastFocal = _twoFingerFocal ?? focal;
+      if (_twoFingerMode == 0) {
+        if ((dist - startDist).abs() > 14) {
+          _twoFingerMode = 1;
+        } else if ((focal.dy - lastFocal.dy).abs() > 10) {
+          _twoFingerMode = 2;
+        }
       }
+      if (_twoFingerMode == 1 && startDist > 0) {
+        final z = (_pinchStartZoom * dist / startDist).clamp(1.0, 3.5).toDouble();
+        if (mounted) {
+          setState(() {
+            _zoom = z;
+            if (_zoom <= 1.01) { _zoom = 1; _pan = Offset.zero; }
+          });
+        }
+      } else if (_twoFingerMode == 2) {
+        _scrollAccum += focal.dy - lastFocal.dy;
+        while (_scrollAccum.abs() >= 16) {
+          final step = _scrollAccum > 0 ? 1 : -1;
+          _ffi?.inputModel.scroll(step);
+          _scrollAccum -= step * 16;
+        }
+      }
+      _twoFingerFocal = focal;
       return;
     }
     if (_pointers.length != 1) return;
     final down = _downPos;
     if (down == null) return;
+    final at = _downAt;
     // Build 38: mexeu alem da folga = arrasto. Cancela o clique
     // direito de segurar e marca para o soltar NAO clicar.
     if (!_moved && (event.localPosition - down).distance > _tapSlop) {
@@ -879,6 +977,22 @@ class _QuadCellState extends State<QuadCell> {
     // Depois do clique direito, mexer nao vira selecao/arrasto
     // com botao apertado (era o "ele tá arrastando, piorou").
     if (_rightClicked) return;
+    // Build 40: segurar o dedo parado um instante (350 ms) e
+    // arrastar = botao esquerdo APERTADO arrastando: seleciona
+    // texto, arrasta janela/arquivo, puxa barra de rolagem.
+    // Arrastar direto, sem segurar, continua so movendo o
+    // cursor sem clicar (regra da 38 mantida).
+    if (!_dragging &&
+        _moved &&
+        at != null &&
+        DateTime.now().difference(at) >=
+            const Duration(milliseconds: 350)) {
+      _flushPendingTap();
+      _longPressTimer?.cancel();
+      if (!_mouseMode) _moveTo(down);
+      _ffi?.inputModel.tapDown(MouseButtons.left);
+      _dragging = true;
+    }
     if (_mouseMode) {
       // Trackpad: arrastar move SO o cursor, sem botao nenhum.
       if (previous != null) {
@@ -904,13 +1018,32 @@ class _QuadCellState extends State<QuadCell> {
         (event.localPosition - down).distance <= _tapSlop;
     final quick = at != null &&
         DateTime.now().difference(at) <= _tapMaxDuration;
-    if (!_moved && still && quick && !_rightClicked) {
-      // Toque curto parado = clique esquerdo na hora. Dois
-      // toques curtos = dois cliques (clique duplo, aprovado
-      // por ele: "da dois clicar, ta certinho") e NAO volta
-      // ao quad (build 37 mantida).
-      _discardPendingTap();
-      _clickAtTap(event.localPosition);
+    if (_dragging) {
+      // Build 40: soltou o arrasto com botao — solta o esquerdo
+      // no cliente e nao clica de novo.
+      _ffi?.inputModel.tapUp(MouseButtons.left);
+    } else if (!_moved && still && quick && !_rightClicked) {
+      // Build 40: toque curto espera 300 ms pelo segundo toque.
+      // Veio o segundo perto = clique duplo colado que abre
+      // pasta/arquivo. Nao veio = clique simples. Na grade o
+      // dois toques continua abrindo grande (outro caminho).
+      final pendingPos = _pendingTapPos;
+      final pendingAt = _pendingTapAt;
+      if (pendingPos != null &&
+          pendingAt != null &&
+          DateTime.now().difference(pendingAt) <=
+              const Duration(milliseconds: 600) &&
+          (event.localPosition - pendingPos).distance <= _doubleTapSlop) {
+        _discardPendingTap();
+        _doubleClickAtTap(event.localPosition);
+      } else {
+        _flushPendingTap();
+        _pendingTapPos = event.localPosition;
+        _pendingTapAt = DateTime.now();
+        _singleTapTimer?.cancel();
+        _singleTapTimer =
+            Timer(const Duration(milliseconds: 300), _flushPendingTap);
+      }
     }
     // Build 38: arrastou e soltou = NENHUM clique, nenhum menu,
     // nenhuma selecao. Segurou sem chegar no clique direito e
@@ -1278,7 +1411,7 @@ class _QuadCellState extends State<QuadCell> {
       // Sem sessão mas com último quadro: pinta o clone, nunca preto.
       return CustomPaint(
         painter: _QuadImagePainter(
-            image: _lastFrame, framed: !focused, fullscreen: focused),
+            image: _lastFrame, framed: !focused, fullscreen: focused, zoom: _zoom, pan: _pan),
         size: bodySize,
         willChange: true,
       );
@@ -1302,6 +1435,8 @@ class _QuadCellState extends State<QuadCell> {
             fallback: _lastFrame,
             framed: !focused,
             fullscreen: focused,
+            zoom: _zoom,
+            pan: _pan,
           ),
           size: bodySize,
           willChange: true,
@@ -1471,12 +1606,14 @@ class _QuadImagePainter extends CustomPainter {
   /// mesmo tempo; o quadrado é pequeno e a nitidez fina só importa
   /// ao abrir grande). Ampliar mantém high nos dois.
   final bool fullscreen;
+  final double zoom;
+  final Offset pan;
 
   _QuadImagePainter(
       {required this.image,
       this.fallback,
       this.framed = true,
-      this.fullscreen = false});
+      this.fullscreen = false, this.zoom = 1, this.pan = Offset.zero});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1520,7 +1657,7 @@ class _QuadImagePainter extends CustomPainter {
       // e do cursor (_fitRectSize).
       // Build 37: cover sempre, igual ao _fitRectSize.
       final scale =
-          math.max(size.width / img.width, size.height / img.height);
+          math.max(size.width / img.width, size.height / img.height) * zoom;
       final w = img.width * scale;
       final h = img.height * scale;
       // Build 35: MESMO desenho da sessão única direta, que abre
@@ -1532,7 +1669,7 @@ class _QuadImagePainter extends CustomPainter {
       // caixa da célula para não pintar por cima da barra nem
       // dos quadrados vizinhos.
       canvas.clipRect(Offset.zero & size);
-      canvas.translate((size.width - w) / 2, (size.height - h) / 2);
+      canvas.translate((size.width - w) / 2 + pan.dx, (size.height - h) / 2 + pan.dy);
       canvas.scale(scale, scale);
       canvas.drawImage(
         img,
