@@ -107,6 +107,12 @@ class _RawTouchGestureDetectorRegionState
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
   // So we need to cache the last tap down position.
   Offset? _lastTapDownPositionForMouseMode;
+  // Build 42: quando o dedo encostou (p/ segurar-e-arrastar
+  // intencional no toque direto) e se o arrasto atual apertou
+  // o botao. Arrastar direto nunca aperta: selecionar so
+  // segurando parado antes de mexer.
+  DateTime? _tapDownAt;
+  bool _touchDragPressed = false;
   // Cache global position for onTap (which lacks position info).
   Offset? _lastTapDownGlobalPosition;
 
@@ -139,6 +145,7 @@ class _RawTouchGestureDetectorRegionState
 
   onTapDown(TapDownDetails d) async {
     lastDeviceKind = d.kind;
+    _tapDownAt = DateTime.now();
     _lastTapDownGlobalPosition = d.globalPosition;
     if (isNotTouchBasedDevice()) {
       return;
@@ -190,7 +197,13 @@ class _RawTouchGestureDetectorRegionState
       if (shouldBlockMouseModeEvent()) {
         return;
       }
-      // Mobile, "Mouse mode"
+      // Build 42: toque clica ONDE O DEDO TOCOU tambem no modo
+      // mouse (antes clicava onde o cursor estava: dois toques
+      // em cima da pasta nao abriam a pasta).
+      final pos = _lastTapDownPositionForMouseMode;
+      if (pos != null) {
+        await ffi.cursorModel.move(pos.dx, pos.dy);
+      }
       await inputModel.tap(MouseButtons.left);
     }
   }
@@ -227,6 +240,11 @@ class _RawTouchGestureDetectorRegionState
     if (!handleTouch) {
       if (shouldBlockMouseModeEvent()) {
         return;
+      }
+      // Build 42: clique duplo no ponto tocado, colado.
+      final pos = _lastTapDownPositionForMouseMode;
+      if (pos != null) {
+        await ffi.cursorModel.move(pos.dx, pos.dy);
       }
     }
     await inputModel.tap(MouseButtons.left);
@@ -390,8 +408,16 @@ class _RawTouchGestureDetectorRegionState
         await ffi.cursorModel
             .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
       }
-      // In relative mouse mode, skip mouse down - only send movement via sendMobileRelativeMouseMove
-      if (!inputModel.relativeMouseMode.value) {
+      // Build 42: arrastar direto no toque direto so move o
+      // mouse, SEM apertar botao (era down imediato: arrastar
+      // selecionava icones/texto sozinho). So aperta quem
+      // segurou o dedo parado ~350 ms antes de mexer (o pan
+      // so comeca depois da folga; encostar e ja arrastar
+      // comeca bem antes dos 350 ms).
+      _touchDragPressed = _tapDownAt != null &&
+          DateTime.now().difference(_tapDownAt!) >=
+              const Duration(milliseconds: 350);
+      if (_touchDragPressed && !inputModel.relativeMouseMode.value) {
         await inputModel.sendMouse('down', MouseButtons.left);
       }
       await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
@@ -435,10 +461,11 @@ class _RawTouchGestureDetectorRegionState
       ffi.cursorModel.clearRemoteWindowCoords();
     }
     if (handleTouch) {
-      // In relative mouse mode, skip mouse up - matches the skipped mouse down in onOneFingerPanStart
-      if (!inputModel.relativeMouseMode.value) {
+      // Build 42: solta so se apertou (segurar-e-arrastar).
+      if (_touchDragPressed && !inputModel.relativeMouseMode.value) {
         await inputModel.sendMouse('up', MouseButtons.left);
       }
+      _touchDragPressed = false;
     }
   }
 
