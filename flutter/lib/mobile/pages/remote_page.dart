@@ -29,6 +29,7 @@ import '../../utils/image.dart';
 import '../mr_keepalive.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
+import '../widgets/mr_cursor_overlay.dart';
 import 'quad_page.dart';
 
 final initText = '1' * 1024;
@@ -1075,7 +1076,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final x = 120.0;
     final y = size.height;
     final mobileActionMenus = _getMobileActionMenus();
-    final menus = toolbarControls(context, id, gFFI);
+    // Build 42: Mouse maior/menor no menu principal da sessao
+    // sozinha tambem (nao existia aqui). Funciona na hora
+    // (CursorPaint escuta MrCursorPrefs) e guarda no aparelho.
+    final menus = <TTextMenu>[
+      TTextMenu(
+        child: const Text('Mouse maior'),
+        onPressed: () {
+          MrCursorPrefs.bigger();
+          showToast('Mouse maior');
+        },
+      ),
+      TTextMenu(
+        child: const Text('Mouse menor'),
+        onPressed: () {
+          MrCursorPrefs.smaller();
+          showToast('Mouse menor');
+        },
+      ),
+      ...toolbarControls(context, id, gFFI),
+    ];
 
     final List<PopupMenuEntry<int>> more = [
       ...mobileActionMenus
@@ -1201,7 +1221,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                 child: Text(
-                  'Gestos: toque curto clica. Dois toques curtos no mesmo lugar = clique duplo (abre pasta). Segurar um instante e arrastar = selecionar/arrastar com o botão apertado. Arrastar direto só move o mouse, sem clicar. Segurar parado = clique direito. Dois dedos deslizando = rolagem. Pinça = aproximar/afastar a tela. No quad, dois toques abrem a tela grande.',
+                  'Gestos: toque curto clica. Dois toques curtos no mesmo lugar = clique duplo (abre pasta). Segurar o dedo parado um instante e só então arrastar = selecionar/arrastar com o botão apertado. Arrastar direto só move o mouse, sem clicar e sem selecionar. Mouse maior/menor fica nos três pontinhos. Segurar parado = clique direito. Dois dedos deslizando = rolagem. Pinça = aproximar/afastar a tela. No quad, dois toques abrem a tela grande.',
                   style: TextStyle(color: Colors.white, fontSize: 13),
                 ),
               ),
@@ -1537,6 +1557,15 @@ class CursorPaint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Build 42: redesenha na hora quando maior/menor muda.
+    return ValueListenableBuilder<double>(
+      valueListenable: MrCursorPrefs.scale,
+      builder: (context, cursorScale, _) =>
+          _buildScaled(context, cursorScale),
+    );
+  }
+
+  Widget _buildScaled(BuildContext context, double cursorScale) {
     final m = Provider.of<CursorModel>(context);
     final c = Provider.of<CanvasModel>(context);
     final ffiModel = Provider.of<FfiModel>(context);
@@ -1571,24 +1600,34 @@ class CursorPaint extends StatelessWidget {
           ? c.y + adjust0 + c.getDisplayHeight() * s / 2
           : c.y + adjust0 + m.y * s;
       return CustomPaint(
-        painter: _MrFallbackCursorPainter(tip: Offset(cx, cy)),
+        painter: _MrFallbackCursorPainter(
+            tip: Offset(cx, cy), height: 18.0 * cursorScale),
       );
     }
 
-    final minSize = 12.0;
+    // Build 42: cursor vindo do cliente tambem respeita o
+    // maior/menor e nasce menor (antes tamanho cheio da imagem
+    // x escala da tela, o "mouse monstro"). Teto: maior lado
+    // desenhado de ~29 px logicos.
+    final minSize = 12.0 * cursorScale;
     double mins =
         minSize / (image.width > image.height ? image.width : image.height);
-    double factor = 1.0;
-    if (s < mins) {
-      factor = s / mins;
+    var s2 = (s < mins ? mins : s) * cursorScale;
+    final maxSide = 29.0;
+    final imgSide =
+        (image.width > image.height ? image.width : image.height)
+            .toDouble();
+    if (imgSide * s2 > maxSide) {
+      s2 = maxSide / imgSide;
     }
-    final s2 = s < mins ? mins : s;
     final adjust = c.getAdjustY();
+    // Ponta da seta continua no ponto exato do clique: origem
+    // da imagem = ponta na tela - hot spot ja na escala nova.
     return CustomPaint(
       painter: ImagePainter(
           image: image,
-          x: (m.x - hotx) * factor + c.x / s2,
-          y: (m.y - hoty) * factor + (c.y + adjust) / s2,
+          x: (c.x + m.x * s - hotx * s2) / s2,
+          y: (c.y + adjust + m.y * s - hoty * s2) / s2,
           scale: s2),
     );
   }
@@ -1598,12 +1637,13 @@ class CursorPaint extends StatelessWidget {
 /// células do quad/DVR): branca, contorno escuro, brilho ciano.
 class _MrFallbackCursorPainter extends CustomPainter {
   final Offset tip;
-  const _MrFallbackCursorPainter({required this.tip});
+  final double height;
+  const _MrFallbackCursorPainter({required this.tip, this.height = 15.3});
 
   @override
   void paint(Canvas canvas, Size size) {
-    const h = 26.0;
-    const w = 17.0;
+    final h = height.clamp(8.0, 29.0).toDouble();
+    final w = h * 17 / 26;
     final path = Path()
       ..moveTo(tip.dx, tip.dy)
       ..lineTo(tip.dx, tip.dy + h)
@@ -1636,7 +1676,7 @@ class _MrFallbackCursorPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_MrFallbackCursorPainter oldDelegate) =>
-      oldDelegate.tip != tip;
+      oldDelegate.tip != tip || oldDelegate.height != height;
 }
 
 void showOptions(
