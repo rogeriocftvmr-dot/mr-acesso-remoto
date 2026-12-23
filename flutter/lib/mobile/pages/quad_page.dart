@@ -40,8 +40,12 @@ import '../../update/mr_update.dart';
 /// botão de transferência da mini-barra: copiar daqui baixa para
 /// este aparelho e colar/enviar para todos sobe daqui para os
 /// destinos — não existe cliente -> cliente direto, e a tela diz
-/// isso. Arrastar com o dedo de um quadrado para o outro não entra:
-/// o toque dentro do quadrado é o mouse do cliente.
+/// isso. Build 41 (pedido dele em 23/12): o mouse anda livre pela
+/// tela toda atravessando os quadrados com o dedo; segurar e
+/// arrastar uma pasta de um quadrado e soltar em outro transfere
+/// (escolha do item confirmada na folha, destino já marcado);
+/// segurar parado numa pasta é clique direito + mandar para
+/// outra tela do quad.
 class QuadPage extends StatefulWidget {
   /// Cliente da sessão de onde o quad foi aberto.
   final String peerId;
@@ -550,6 +554,12 @@ class _QuadPageState extends State<QuadPage> {
                   color: Colors.white70),
               title: const Text('Transferir pasta/arquivo',
                   style: TextStyle(color: Colors.white)),
+              subtitle: const Text(
+                  'Na grade: arrastar atravessa os quadrados; '
+                  'segurar e arrastar a pasta para outro quadrado '
+                  'e soltar transfere; segurar parado numa pasta '
+                  'manda para outra tela',
+                  style: TextStyle(color: Colors.white54)),
               onTap: () {
                 Navigator.of(sheetContext).pop();
                 showQuadCellTransferMenu(context, index);
