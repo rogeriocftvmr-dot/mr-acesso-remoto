@@ -244,6 +244,15 @@ class _QuadCellState extends State<QuadCell> {
   final Map<int, Offset> _pointers = {};
   Timer? _longPressTimer;
   Timer? _singleTapTimer;
+  // Build 42: segurar-e-arrastar so arma se o dedo ficar
+  // PARADO 350 ms antes de mexer (timer). Arrastar direto,
+  // mesmo devagar ou pausando no meio, NUNCA aperta botao:
+  // a regra antiga (tempo desde encostar >= 350 ms com o
+  // dedo ja mexido) apertava o esquerdo em todo arrasto com
+  // mais de 350 ms e selecionava icones/texto sozinho.
+  Timer? _holdArmTimer;
+  bool _holdArmed = false;
+  bool _doubleConsumed = false;
   Offset? _downPos;
   DateTime? _downAt;
   bool _dragging = false;
@@ -256,9 +265,9 @@ class _QuadCellState extends State<QuadCell> {
   // trackpad, entao pausar com o dedo abria o menu do
   // clique direito sozinho.
   bool _moved = false;
-  static const double _tapSlop = 14;
+  static const double _tapSlop = 24;
   static const Duration _tapMaxDuration =
-      Duration(milliseconds: 400);
+      Duration(milliseconds: 500);
   static const Duration _rightClickHold =
       Duration(milliseconds: 800);
 
@@ -415,6 +424,7 @@ class _QuadCellState extends State<QuadCell> {
     _clockTimer?.cancel();
     _longPressTimer?.cancel();
     _singleTapTimer?.cancel();
+    _holdArmTimer?.cancel();
     _focusedWorker?.dispose();
     _cursorRemotePos.dispose();
     _textController.dispose();
@@ -766,6 +776,8 @@ class _QuadCellState extends State<QuadCell> {
   bool _gridCarrying = false; // atravessou carregando: soltar transfere
   bool _gridRightDone = false;
   Timer? _gridRightTimer;
+  Timer? _gridHoldTimer; // build 42: arma segurar-arrastar
+  bool _gridHoldArmed = false;
   static const Duration _gridHoldDragDelay =
       Duration(milliseconds: 350);
 
@@ -797,6 +809,15 @@ class _QuadCellState extends State<QuadCell> {
     _gridDownAt = DateTime.now();
     _gridHoverIndex = widget.index;
     _gridHeldDrag = false;
+    _gridHoldArmed = false;
+    _gridHoldTimer?.cancel();
+    _gridHoldTimer = Timer(_gridHoldDragDelay, () {
+      // Build 42: so arma com o dedo parado na grade; arrastar
+      // direto nunca aperta botao nem seleciona.
+      if (mounted && _gridPointer != null && !_gridHeldDrag) {
+        _gridHoldArmed = true;
+      }
+    });
     _gridCarrying = false;
     _gridRightDone = false;
     _moveTo(event.localPosition);
@@ -842,17 +863,22 @@ class _QuadCellState extends State<QuadCell> {
     final at = _gridDownAt;
     if (down == null || at == null) return;
     final moved = (event.localPosition - down).distance > _tapSlop;
-    if (moved) _gridRightTimer?.cancel();
+    if (moved) {
+      _gridRightTimer?.cancel();
+      if (!_gridHoldArmed) _gridHoldTimer?.cancel();
+    }
     if (_gridRightDone) return;
     final (target, targetLocal) = _gridTarget(event.localPosition);
     // Build 41: segurar um instante e arrastar na origem =
     // esquerdo apertado (pega a pasta/arquivo, seleciona).
     // Arrastar direto continua so movendo o mouse, sem botao.
+    // Build 42: sem segurar parado antes, arrastar so move o
+    // mouse entre os quadrados, sem selecionar nada.
     if (!_gridHeldDrag &&
         !_gridCarrying &&
         moved &&
-        target == widget.index &&
-        DateTime.now().difference(at) >= _gridHoldDragDelay) {
+        _gridHoldArmed &&
+        target == widget.index) {
       _moveTo(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
       _gridHeldDrag = true;
@@ -888,6 +914,8 @@ class _QuadCellState extends State<QuadCell> {
     if (event.pointer != _gridPointer) return;
     _gridPointer = null;
     _gridRightTimer?.cancel();
+    _gridHoldTimer?.cancel();
+    _gridHoldArmed = false;
     final down = _gridDownPos;
     final at = _gridDownAt;
     final hover = _gridHoverIndex;
@@ -939,6 +967,8 @@ class _QuadCellState extends State<QuadCell> {
     if (event.pointer != _gridPointer) return;
     _gridPointer = null;
     _gridRightTimer?.cancel();
+    _gridHoldTimer?.cancel();
+    _gridHoldArmed = false;
     if (_gridHeldDrag) {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _gridHeldDrag = false;
@@ -1081,26 +1111,22 @@ class _QuadCellState extends State<QuadCell> {
   /// no mesmo ponto do cursor, sem depender da velocidade do
   /// dedo dele (antes cada clique saia ao soltar o toque e o
   /// intervalo passava da janela do Windows: pasta nao abria).
+  // Build 42: clique e clique duplo sao ONDE O DEDO TOCOU,
+  // nos dois modos. Antes, no modo mouse, clicava onde o cursor
+  // estava: dois toques em cima da pasta clicavam em outro
+  // lugar e a pasta nao abria. Arrastar continua movendo o
+  // cursor sem clicar; tocar clica na pasta tocada.
   void _doubleClickAtTap(Offset pos) {
-    if (_mouseMode) {
-      _tapAtCursor(MouseButtons.left);
-      _tapAtCursor(MouseButtons.left);
-    } else {
-      _moveTo(pos);
-      _ffi?.inputModel.tap(MouseButtons.left);
-      _ffi?.inputModel.tap(MouseButtons.left);
-    }
+    _moveTo(pos);
+    _ffi?.inputModel.tap(MouseButtons.left);
+    _ffi?.inputModel.tap(MouseButtons.left);
   }
 
   /// Clique do toque simples (no cursor, no modo mouse; onde
   /// tocou, no toque direto).
   void _clickAtTap(Offset pos) {
-    if (_mouseMode) {
-      _tapAtCursor(MouseButtons.left);
-    } else {
-      _moveTo(pos);
-      _ffi?.inputModel.tap(MouseButtons.left);
-    }
+    _moveTo(pos);
+    _ffi?.inputModel.tap(MouseButtons.left);
   }
 
   /// Dispara já o clique do toque pendente (build 32): usado quando
@@ -1130,6 +1156,8 @@ class _QuadCellState extends State<QuadCell> {
     if (_pointers.length == 2) {
       _moved = true;
       _longPressTimer?.cancel();
+      _holdArmTimer?.cancel();
+      _holdArmed = false;
       _discardPendingTap();
       if (_dragging) {
         _ffi?.inputModel.tapUp(MouseButtons.left);
@@ -1149,31 +1177,47 @@ class _QuadCellState extends State<QuadCell> {
     _dragging = false;
     _moved = false;
     _rightClicked = false;
-    // Build 32: encostou de novo com clique pendente — segura a
-    // decisão até soltar (dois toques), segurar (clique direito)
-    // ou arrastar; o timer de 450 ms não dispara no meio do gesto.
+    _holdArmed = false;
+    _doubleConsumed = false;
     _singleTapTimer?.cancel();
-    // Build 30: no modo mouse o cursor NÃO pula para o dedo ao
-    // encostar (senão volta a selecionar onde tocou); no toque
-    // direto, pula como antes.
+    // Build 42: segundo toque encostando perto e logo depois do
+    // primeiro = segundo clique NA HORA, no ponto tocado. Os
+    // dois cliques ficam colados no mesmo lugar (janela do
+    // Windows) e a pasta abre, sem depender da velocidade de
+    // soltar o dedo nem de onde o cursor estava antes. O
+    // primeiro clique ja saiu ao soltar o primeiro toque.
+    final lastPos = _pendingTapPos;
+    final lastAt = _pendingTapAt;
+    if (lastPos != null &&
+        lastAt != null &&
+        DateTime.now().difference(lastAt) <=
+            const Duration(milliseconds: 700) &&
+        (event.localPosition - lastPos).distance <= _doubleTapSlop) {
+      _discardPendingTap();
+      _doubleConsumed = true;
+      _clickAtTap(event.localPosition);
+      return;
+    }
+    _discardPendingTap();
     if (!_mouseMode) _moveTo(event.localPosition);
+    // Build 42: segurar-e-arrastar (selecionar) so arma com o
+    // dedo PARADO 350 ms. Mexeu antes disso = arrastar direto,
+    // que so move o mouse e nunca aperta botao (regra da 38).
+    _holdArmTimer?.cancel();
+    _holdArmTimer = Timer(const Duration(milliseconds: 350), () {
+      if (mounted && !_moved && !_dragging && _pointers.length == 1) {
+        _holdArmed = true;
+      }
+    });
     _longPressTimer?.cancel();
     _longPressTimer = Timer(_rightClickHold, () {
-      // Build 38: clique direito so segurar PARADO e intencional
-      // (800 ms, bem mais que um arrasto); se o dedo mexeu,
-      // _moved cancela aqui e no movimento.
       if (!mounted || _moved || _dragging || _pointers.length != 1) {
         return;
       }
-      // Toque anterior era clique de verdade: clica antes do
-      // clique direito, na ordem em que ele tocou.
-      _flushPendingTap();
       _rightClicked = true;
-      if (_mouseMode) {
-        _tapAtCursor(MouseButtons.right);
-      } else {
-        _ffi?.inputModel.tap(MouseButtons.right);
-      }
+      final down = _downPos;
+      if (down != null) _moveTo(down);
+      _ffi?.inputModel.tap(MouseButtons.right);
     });
   }
 
@@ -1218,43 +1262,30 @@ class _QuadCellState extends State<QuadCell> {
     if (_pointers.length != 1) return;
     final down = _downPos;
     if (down == null) return;
-    final at = _downAt;
-    // Build 38: mexeu alem da folga = arrasto. Cancela o clique
-    // direito de segurar e marca para o soltar NAO clicar.
+    // Build 38/42: mexeu alem da folga = arrasto. Cancela o
+    // clique direito e, se ainda nao armou o segurar, cancela
+    // o armar: arrastar direto NUNCA aperta botao nem
+    // seleciona, dure o tempo que durar.
     if (!_moved && (event.localPosition - down).distance > _tapSlop) {
       _moved = true;
       _longPressTimer?.cancel();
+      if (!_holdArmed) _holdArmTimer?.cancel();
     }
-    // Depois do clique direito, mexer nao vira selecao/arrasto
-    // com botao apertado (era o "ele tá arrastando, piorou").
-    if (_rightClicked) return;
-    // Build 40: segurar o dedo parado um instante (350 ms) e
-    // arrastar = botao esquerdo APERTADO arrastando: seleciona
-    // texto, arrasta janela/arquivo, puxa barra de rolagem.
-    // Arrastar direto, sem segurar, continua so movendo o
-    // cursor sem clicar (regra da 38 mantida).
-    if (!_dragging &&
-        _moved &&
-        at != null &&
-        DateTime.now().difference(at) >=
-            const Duration(milliseconds: 350)) {
-      _flushPendingTap();
+    if (_rightClicked || _doubleConsumed) return;
+    // Build 42: so seleciona/arrasta com botao apertado quem
+    // segurou o dedo parado 350 ms ANTES de mexer (_holdArmed).
+    if (!_dragging && _moved && _holdArmed) {
       _longPressTimer?.cancel();
-      if (!_mouseMode) _moveTo(down);
+      _moveTo(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
       _dragging = true;
     }
     if (_mouseMode) {
-      // Trackpad: arrastar move SO o cursor, sem botao nenhum.
       if (previous != null) {
         _moveCursorBy(event.localPosition - previous);
       }
       return;
     }
-    // Toque direto: arrastar tambem move so o cursor ate o dedo,
-    // sem botao apertado — nao arrasta janela nem selecao sem
-    // querer. Clicar e toque curto parado; direito e segurar
-    // parado; dois toques curtos sao clique duplo.
     _moveTo(event.localPosition);
   }
 
@@ -1262,6 +1293,7 @@ class _QuadCellState extends State<QuadCell> {
     final wasSingle = _pointers.length == 1;
     _pointers.remove(event.pointer);
     _longPressTimer?.cancel();
+    _holdArmTimer?.cancel();
     if (!wasSingle) return;
     final down = _downPos;
     final at = _downAt;
@@ -1270,37 +1302,22 @@ class _QuadCellState extends State<QuadCell> {
     final quick = at != null &&
         DateTime.now().difference(at) <= _tapMaxDuration;
     if (_dragging) {
-      // Build 40: soltou o arrasto com botao — solta o esquerdo
-      // no cliente e nao clica de novo.
       _ffi?.inputModel.tapUp(MouseButtons.left);
-    } else if (!_moved && still && quick && !_rightClicked) {
-      // Build 40: toque curto espera 300 ms pelo segundo toque.
-      // Veio o segundo perto = clique duplo colado que abre
-      // pasta/arquivo. Nao veio = clique simples. Na grade o
-      // dois toques continua abrindo grande (outro caminho).
-      final pendingPos = _pendingTapPos;
-      final pendingAt = _pendingTapAt;
-      if (pendingPos != null &&
-          pendingAt != null &&
-          DateTime.now().difference(pendingAt) <=
-              const Duration(milliseconds: 600) &&
-          (event.localPosition - pendingPos).distance <= _doubleTapSlop) {
-        _discardPendingTap();
-        _doubleClickAtTap(event.localPosition);
-      } else {
-        _flushPendingTap();
-        _pendingTapPos = event.localPosition;
-        _pendingTapAt = DateTime.now();
-        _singleTapTimer?.cancel();
-        _singleTapTimer =
-            Timer(const Duration(milliseconds: 300), _flushPendingTap);
-      }
+    } else if (!_moved && still && quick && !_rightClicked &&
+        !_doubleConsumed) {
+      // Build 42: toque curto clica NA HORA, onde tocou, e
+      // guarda o toque: se o segundo encostar perto em ate
+      // 700 ms, o segundo clique sai no encostar (ver
+      // _onPointerDown) e vira clique duplo colado que abre a
+      // pasta. Sem segundo toque, foi clique simples sem espera.
+      _clickAtTap(event.localPosition);
+      _pendingTapPos = event.localPosition;
+      _pendingTapAt = DateTime.now();
     }
-    // Build 38: arrastou e soltou = NENHUM clique, nenhum menu,
-    // nenhuma selecao. Segurou sem chegar no clique direito e
-    // soltou = tambem nada (nao e toque curto).
     _dragging = false;
     _moved = false;
+    _holdArmed = false;
+    _doubleConsumed = false;
     _downPos = null;
     _downAt = null;
     _rightClicked = false;
@@ -1309,6 +1326,9 @@ class _QuadCellState extends State<QuadCell> {
   void _onPointerCancel(PointerCancelEvent event) {
     _pointers.remove(event.pointer);
     _longPressTimer?.cancel();
+    _holdArmTimer?.cancel();
+    _holdArmed = false;
+    _doubleConsumed = false;
     if (_dragging) {
       _ffi?.inputModel.tapUp(MouseButtons.left);
       _dragging = false;
