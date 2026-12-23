@@ -34,21 +34,28 @@ import '../../models/model.dart';
 /// guardado no aparelho, valendo em quad, DVR e tela grande.
 class MrCursorPrefs {
   MrCursorPrefs._();
-  static const String _key = 'mr-cursor-scale';
+  // Build 42: chave NOVA (v2). A antiga guardava ate 2,2x sobre
+  // base de 22 px = seta de 48 px, o "mouse monstro" do teste
+  // dele. A v2 ignora o valor antigo (reseta), nasce menor
+  // (0,85) e o teto e 1,6. Maior/menor guarda na v2.
+  static const String _key = 'mr-cursor-scale-v2';
+  static const double defaultScale = 0.85;
+  static const double minScale = 0.5;
+  static const double maxScale = 1.6;
   static final ValueNotifier<double> scale = ValueNotifier<double>(_load());
   static double _load() {
     try {
       final v = double.tryParse(bind.mainGetLocalOption(key: _key));
-      if (v != null) return v.clamp(0.7, 2.2).toDouble();
+      if (v != null) return v.clamp(minScale, maxScale).toDouble();
     } catch (_) {}
-    return 1.3;
+    return defaultScale;
   }
   static void setScale(double v) {
-    scale.value = v.clamp(0.7, 2.2).toDouble();
+    scale.value = v.clamp(minScale, maxScale).toDouble();
     try { bind.mainSetLocalOption(key: _key, value: scale.value.toString()); } catch (_) {}
   }
-  static void bigger() => setScale(scale.value + 0.25);
-  static void smaller() => setScale(scale.value - 0.25);
+  static void bigger() => setScale(scale.value + 0.15);
+  static void smaller() => setScale(scale.value - 0.15);
 }
 
 class MrCursorOverlay extends StatelessWidget {
@@ -133,8 +140,11 @@ class MrCursorOverlay extends StatelessWidget {
                     tip: local,
                     // Proporcional à imagem exibida, com piso e
                     // teto legíveis (build 33).
-                    height: ((fit.width * 0.028).clamp(14.0, 22.0) * MrCursorPrefs.scale.value)
-                      .clamp(10.0, 48.0).toDouble(),
+                    // Build 42: base menor (12-18 px) x escala
+                    // v2 (nasce 0,85): seta de ~15 px em tela
+                    // cheia, teto de 29 px no maior de todos.
+                    height: ((fit.width * 0.022).clamp(12.0, 18.0) * MrCursorPrefs.scale.value)
+                      .clamp(8.0, 29.0).toDouble(),
                   ),
                 ),
               );
