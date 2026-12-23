@@ -502,7 +502,7 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
                   style: const TextStyle(color: Colors.white)),
               subtitle: Text(
                   actions.isMouseMode()
-                      ? 'Agora: arrastar movimenta o cursor, toque clica nele'
+                      ? 'Agora: arrastar movimenta o cursor sem selecionar, toque clica onde tocou, dois toques abrem a pasta'
                       : 'Agora: o dedo clica e arrasta onde toca',
                   style: const TextStyle(color: Colors.white54)),
               onTap: () {
@@ -641,6 +641,19 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
                   actions.openFullSession();
                 },
               ),
+            // Build 42: Mouse maior/menor TAMBEM no menu
+            // principal (era so no menu do mouse e ele nao
+            // achava). Funciona na hora e guarda no aparelho.
+            ListTile(
+              leading: const Icon(Icons.zoom_in, color: Colors.white70),
+              title: const Text('Mouse maior', style: TextStyle(color: Colors.white)),
+              onTap: () { MrCursorPrefs.bigger(); showToast('Mouse maior'); },
+            ),
+            ListTile(
+              leading: const Icon(Icons.zoom_out, color: Colors.white70),
+              title: const Text('Mouse menor', style: TextStyle(color: Colors.white)),
+              onTap: () { MrCursorPrefs.smaller(); showToast('Mouse menor'); },
+            ),
             ListTile(
               leading: const Icon(Icons.stop_circle_outlined,
                   color: Colors.white70),
