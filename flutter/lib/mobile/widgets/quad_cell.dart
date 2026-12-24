@@ -245,7 +245,7 @@ class _QuadCellState extends State<QuadCell> {
   Timer? _longPressTimer;
   Timer? _singleTapTimer;
   // Build 42: segurar-e-arrastar so arma se o dedo ficar
-  // PARADO 350 ms antes de mexer (timer). Arrastar direto,
+  // PARADO 650 ms (build 43; 350 armava na pausa natural dele) antes de mexer (timer). Arrastar direto,
   // mesmo devagar ou pausando no meio, NUNCA aperta botao:
   // a regra antiga (tempo desde encostar >= 350 ms com o
   // dedo ja mexido) apertava o esquerdo em todo arrasto com
@@ -269,7 +269,7 @@ class _QuadCellState extends State<QuadCell> {
   static const Duration _tapMaxDuration =
       Duration(milliseconds: 500);
   static const Duration _rightClickHold =
-      Duration(milliseconds: 800);
+      Duration(milliseconds: 1000);
 
   /// Build 32: dois toques robustos. Na grade, janela de 600 ms
   /// entre soltar o primeiro toque e encostar o segundo (era
@@ -710,6 +710,15 @@ class _QuadCellState extends State<QuadCell> {
     ffi.inputModel.moveMouse(remote.dx, remote.dy);
   }
 
+  /// Build 43: cursor deslocado do dedo (acima/esquerda, num
+  /// canto visivel), nunca embaixo do dedo. Arrastar move o
+  /// cursor deslocado mantendo a distancia; toque/dois toques
+  /// clicam no cursor visivel, onde ele esta vendo o mouse.
+  Offset _cursorLocalFor(Offset finger) =>
+      MrCursorPrefs.cursorLocalFor(finger, _bodySize);
+  void _moveCursorToFinger(Offset finger) =>
+      _moveTo(_cursorLocalFor(finger));
+
   /// Modo mouse: anda o cursor pelo deslocamento do dedo
   /// (trackpad), com leve aceleração para atravessar a tela sem
   /// precisar de vários arrastos. Não aperta botão nenhum.
@@ -779,7 +788,7 @@ class _QuadCellState extends State<QuadCell> {
   Timer? _gridHoldTimer; // build 42: arma segurar-arrastar
   bool _gridHoldArmed = false;
   static const Duration _gridHoldDragDelay =
-      Duration(milliseconds: 350);
+      Duration(milliseconds: 650);
 
   /// Posicao do dedo na grade inteira (2x2, quadrados iguais):
   /// local da celula de origem + deslocamento dela na grade.
@@ -820,7 +829,7 @@ class _QuadCellState extends State<QuadCell> {
     });
     _gridCarrying = false;
     _gridRightDone = false;
-    _moveTo(event.localPosition);
+    _moveCursorToFinger(event.localPosition);
     // Build 41: segurar parado na grade = clique direito na
     // pasta/arquivo sob o cursor + folha em portugues para
     // mandar para outra tela do quad. Mexeu, cancela.
@@ -879,7 +888,7 @@ class _QuadCellState extends State<QuadCell> {
         moved &&
         _gridHoldArmed &&
         target == widget.index) {
-      _moveTo(down);
+      _moveCursorToFinger(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
       _gridHeldDrag = true;
     }
@@ -902,11 +911,23 @@ class _QuadCellState extends State<QuadCell> {
       _gridLastTapUpAt = null;
       _gridLastTapPos = null;
     }
-    // Mouse livre: quem recebe o movimento e o quadrado sob o
-    // dedo, nao o de origem.
-    final cell = _liveCells[target];
-    if (cell != null && cell.mounted) {
-      cell._moveTo(targetLocal);
+    // Mouse livre e deslocado (build 43): o cursor fica
+    // acima/esquerda do dedo, podendo estar no quadrado
+    // vizinho; quem recebe o movimento e o quadrado do
+    // CURSOR, no ponto deslocado exato (limitado a grade).
+    final g = _gridGlobal(event.localPosition) +
+        MrCursorPrefs.fingerOffset;
+    final cg = Offset(
+      g.dx.clamp(4.0, _bodySize.width * 2 - 4).toDouble(),
+      g.dy.clamp(4.0, _bodySize.height * 2 - 4).toDouble(),
+    );
+    final ccol = (cg.dx / _bodySize.width).floor().clamp(0, 1);
+    final crow = (cg.dy / _bodySize.height).floor().clamp(0, 1);
+    final cursorCell = _liveCells[crow * 2 + ccol];
+    if (cursorCell != null && cursorCell.mounted) {
+      cursorCell._moveTo(Offset(
+          cg.dx - ccol * _bodySize.width,
+          cg.dy - crow * _bodySize.height));
     }
   }
 
@@ -1117,7 +1138,7 @@ class _QuadCellState extends State<QuadCell> {
   // lugar e a pasta nao abria. Arrastar continua movendo o
   // cursor sem clicar; tocar clica na pasta tocada.
   void _doubleClickAtTap(Offset pos) {
-    _moveTo(pos);
+    _moveCursorToFinger(pos);
     _ffi?.inputModel.tap(MouseButtons.left);
     _ffi?.inputModel.tap(MouseButtons.left);
   }
@@ -1125,7 +1146,7 @@ class _QuadCellState extends State<QuadCell> {
   /// Clique do toque simples (no cursor, no modo mouse; onde
   /// tocou, no toque direto).
   void _clickAtTap(Offset pos) {
-    _moveTo(pos);
+    _moveCursorToFinger(pos);
     _ffi?.inputModel.tap(MouseButtons.left);
   }
 
@@ -1199,12 +1220,12 @@ class _QuadCellState extends State<QuadCell> {
       return;
     }
     _discardPendingTap();
-    if (!_mouseMode) _moveTo(event.localPosition);
+    _moveCursorToFinger(event.localPosition);
     // Build 42: segurar-e-arrastar (selecionar) so arma com o
-    // dedo PARADO 350 ms. Mexeu antes disso = arrastar direto,
+    // dedo PARADO 650 ms (build 43; 350 armava na pausa natural dele). Mexeu antes disso = arrastar direto,
     // que so move o mouse e nunca aperta botao (regra da 38).
     _holdArmTimer?.cancel();
-    _holdArmTimer = Timer(const Duration(milliseconds: 350), () {
+    _holdArmTimer = Timer(const Duration(milliseconds: 650), () {
       if (mounted && !_moved && !_dragging && _pointers.length == 1) {
         _holdArmed = true;
       }
@@ -1216,7 +1237,7 @@ class _QuadCellState extends State<QuadCell> {
       }
       _rightClicked = true;
       final down = _downPos;
-      if (down != null) _moveTo(down);
+      if (down != null) _moveCursorToFinger(down);
       _ffi?.inputModel.tap(MouseButtons.right);
     });
   }
@@ -1273,20 +1294,17 @@ class _QuadCellState extends State<QuadCell> {
     }
     if (_rightClicked || _doubleConsumed) return;
     // Build 42: so seleciona/arrasta com botao apertado quem
-    // segurou o dedo parado 350 ms ANTES de mexer (_holdArmed).
+    // segurou o dedo parado 650 ms ANTES de mexer (_holdArmed).
     if (!_dragging && _moved && _holdArmed) {
       _longPressTimer?.cancel();
-      _moveTo(down);
+      _moveCursorToFinger(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
       _dragging = true;
     }
-    if (_mouseMode) {
-      if (previous != null) {
-        _moveCursorBy(event.localPosition - previous);
-      }
-      return;
-    }
-    _moveTo(event.localPosition);
+    // Build 43: arrastar so move o cursor deslocado, 1:1 com
+    // o dedo mantendo a distancia, sem apertar botao nem
+    // selecionar (selecionar so segurar parado intencional).
+    _moveCursorToFinger(event.localPosition);
   }
 
   void _onPointerUp(PointerEvent event) {
