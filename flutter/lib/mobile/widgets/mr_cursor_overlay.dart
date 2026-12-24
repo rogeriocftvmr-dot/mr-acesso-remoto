@@ -54,6 +54,20 @@ class MrCursorPrefs {
     scale.value = v.clamp(minScale, maxScale).toDouble();
     try { bind.mainSetLocalOption(key: _key, value: scale.value.toString()); } catch (_) {}
   }
+  // Build 43 (teste dele 24/12): o mouse fica NUM CANTO,
+  // deslocado do dedo — dedo num lugar, cursor visivel
+  // acima/esquerda dele, nunca embaixo do dedo atrapalhando
+  // a visao. O ponto do cursor (ponta da seta) e o ponto
+  // clicado: toque e dois toques clicam onde ele esta vendo
+  // o mouse, nao embaixo do dedo.
+  static const Offset fingerOffset = Offset(-64, -84);
+  static Offset cursorLocalFor(Offset finger, Size body) {
+    final p = finger + fingerOffset;
+    return Offset(
+      p.dx.clamp(4.0, body.width > 8 ? body.width - 4 : 4.0).toDouble(),
+      p.dy.clamp(4.0, body.height > 8 ? body.height - 4 : 4.0).toDouble(),
+    );
+  }
   static void bigger() => setScale(scale.value + 0.15);
   static void smaller() => setScale(scale.value - 0.15);
 }
