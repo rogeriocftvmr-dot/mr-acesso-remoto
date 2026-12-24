@@ -229,7 +229,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   Timer? _longPressTimer;
   Timer? _singleTapTimer;
   // Build 42: segurar-e-arrastar so arma se o dedo ficar
-  // PARADO 350 ms antes de mexer (timer). Arrastar direto,
+  // PARADO 650 ms (build 43; 350 armava na pausa natural dele) antes de mexer (timer). Arrastar direto,
   // mesmo devagar ou pausando no meio, NUNCA aperta botao:
   // a regra antiga (tempo desde encostar >= 350 ms com o
   // dedo ja mexido) apertava o esquerdo em todo arrasto com
@@ -253,7 +253,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   static const Duration _tapMaxDuration =
       Duration(milliseconds: 500);
   static const Duration _rightClickHold =
-      Duration(milliseconds: 800);
+      Duration(milliseconds: 1000);
 
   /// Build 32: dois toques robustos na tela cheia. Janela de
   /// 450 ms entre soltar o primeiro toque e encostar o segundo
@@ -671,6 +671,15 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     ffi.inputModel.moveMouse(remote.dx, remote.dy);
   }
 
+  /// Build 43: cursor deslocado do dedo (acima/esquerda, num
+  /// canto visivel), nunca embaixo do dedo. Arrastar move o
+  /// cursor deslocado mantendo a distancia; toque/dois toques
+  /// clicam no cursor visivel, onde ele esta vendo o mouse.
+  Offset _cursorLocalFor(Offset finger) =>
+      MrCursorPrefs.cursorLocalFor(finger, _bodySize);
+  void _moveCursorToFinger(Offset finger) =>
+      _moveTo(_cursorLocalFor(finger));
+
   /// Modo mouse: anda o cursor pelo deslocamento do dedo
   /// (trackpad, leve aceleração), sem apertar botão.
   void _moveCursorBy(Offset deltaLocal) {
@@ -767,7 +776,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   // lugar e a pasta nao abria. Arrastar continua movendo o
   // cursor sem clicar; tocar clica na pasta tocada.
   void _doubleClickAtTap(Offset pos) {
-    _moveTo(pos);
+    _moveCursorToFinger(pos);
     _ffi?.inputModel.tap(MouseButtons.left);
     _ffi?.inputModel.tap(MouseButtons.left);
   }
@@ -775,7 +784,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// Clique do toque simples (no cursor, no modo mouse; onde
   /// tocou, no toque direto).
   void _clickAtTap(Offset pos) {
-    _moveTo(pos);
+    _moveCursorToFinger(pos);
     _ffi?.inputModel.tap(MouseButtons.left);
   }
 
@@ -849,12 +858,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       return;
     }
     _discardPendingTap();
-    if (!_mouseMode) _moveTo(event.localPosition);
+    _moveCursorToFinger(event.localPosition);
     // Build 42: segurar-e-arrastar (selecionar) so arma com o
-    // dedo PARADO 350 ms. Mexeu antes disso = arrastar direto,
+    // dedo PARADO 650 ms (build 43; 350 armava na pausa natural dele). Mexeu antes disso = arrastar direto,
     // que so move o mouse e nunca aperta botao (regra da 38).
     _holdArmTimer?.cancel();
-    _holdArmTimer = Timer(const Duration(milliseconds: 350), () {
+    _holdArmTimer = Timer(const Duration(milliseconds: 650), () {
       if (mounted && !_moved && !_dragging && _pointers.length == 1) {
         _holdArmed = true;
       }
@@ -866,7 +875,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       }
       _rightClicked = true;
       final down = _downPos;
-      if (down != null) _moveTo(down);
+      if (down != null) _moveCursorToFinger(down);
       _ffi?.inputModel.tap(MouseButtons.right);
     });
   }
@@ -923,20 +932,17 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     }
     if (_rightClicked || _doubleConsumed) return;
     // Build 42: so seleciona/arrasta com botao apertado quem
-    // segurou o dedo parado 350 ms ANTES de mexer (_holdArmed).
+    // segurou o dedo parado 650 ms ANTES de mexer (_holdArmed).
     if (!_dragging && _moved && _holdArmed) {
       _longPressTimer?.cancel();
-      _moveTo(down);
+      _moveCursorToFinger(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
       _dragging = true;
     }
-    if (_mouseMode) {
-      if (previous != null) {
-        _moveCursorBy(event.localPosition - previous);
-      }
-      return;
-    }
-    _moveTo(event.localPosition);
+    // Build 43: arrastar so move o cursor deslocado, 1:1 com
+    // o dedo mantendo a distancia, sem apertar botao nem
+    // selecionar (selecionar so segurar parado intencional).
+    _moveCursorToFinger(event.localPosition);
   }
 
   void _onPointerUp(PointerEvent event) {
@@ -1000,7 +1006,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   int? _gridPointer;
   bool _gridSelected = false;
   // Build 42: grade do DVR igual ao quad — arrastar direto so
-  // move o mouse (sem selecionar); segurar parado 350 ms e
+  // move o mouse (sem selecionar); segurar parado 650 ms e
   // arrastar seleciona com o botao apertado.
   Timer? _gridHoldTimer;
   bool _gridHoldArmed = false;
@@ -1013,9 +1019,9 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _gridDownAt = DateTime.now();
     _gridHoldArmed = false;
     _gridDragging = false;
-    _moveTo(event.localPosition);
+    _moveCursorToFinger(event.localPosition);
     _gridHoldTimer?.cancel();
-    _gridHoldTimer = Timer(const Duration(milliseconds: 350), () {
+    _gridHoldTimer = Timer(const Duration(milliseconds: 650), () {
       if (mounted && _gridPointer != null && !_gridDragging) {
         _gridHoldArmed = true;
       }
@@ -1040,11 +1046,11 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     final moved = (event.localPosition - down).distance > _tapSlop;
     if (moved && !_gridHoldArmed) _gridHoldTimer?.cancel();
     if (!_gridDragging && moved && _gridHoldArmed) {
-      _moveTo(down);
+      _moveCursorToFinger(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
       _gridDragging = true;
     }
-    _moveTo(event.localPosition);
+    _moveCursorToFinger(event.localPosition);
   }
 
   void _onGridPointerUp(PointerEvent event) {
