@@ -119,7 +119,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: MyTheme.hudBg,
       body: Column(
         children: [
           _buildTopBar(context),
@@ -198,17 +198,14 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
             child: Row(
               children: [
                 Expanded(child: cells[0]),
-                const SizedBox(width: 6),
                 Expanded(child: cells[1]),
               ],
             ),
           ),
-          const SizedBox(height: 6),
           Expanded(
             child: Row(
               children: [
                 Expanded(child: cells[2]),
-                const SizedBox(width: 6),
                 Expanded(child: cells[3]),
               ],
             ),
@@ -235,9 +232,8 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
       onTap: () => _openChooser(index),
       child: Container(
         decoration: BoxDecoration(
-          color: Colors.black,
+          color: MyTheme.hudPanel,
           border: Border.all(color: Colors.grey.withOpacity(0.4)),
-          borderRadius: BorderRadius.circular(6),
         ),
         child: Center(
           child: Column(
