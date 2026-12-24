@@ -143,6 +143,24 @@ class _RawTouchGestureDetectorRegionState
             _lastTapDownPositionForMouseMode!.dy);
   }
 
+  // Build 43 (teste dele 24/12): cursor deslocado do dedo
+  // (acima/esquerda, num canto visivel), nunca embaixo do
+  // dedo. Toque/dois toques clicam no cursor visivel.
+  // Mesmo deslocamento das celulas (MrCursorPrefs.fingerOffset).
+  Offset _cursorPosFor(Offset finger) {
+    if (!isMobile) return finger;
+    final size = MediaQueryData.fromView(View.of(context)).size;
+    final p = finger + const Offset(-64, -84);
+    return Offset(
+      p.dx.clamp(4.0, size.width > 8 ? size.width - 4 : 4.0).toDouble(),
+      p.dy.clamp(4.0, size.height > 8 ? size.height - 4 : 4.0).toDouble(),
+    );
+  }
+  Future<void> _moveCursorToFinger(Offset finger) async {
+    final p = _cursorPosFor(finger);
+    await ffi.cursorModel.move(p.dx, p.dy);
+  }
+
   onTapDown(TapDownDetails d) async {
     lastDeviceKind = d.kind;
     _tapDownAt = DateTime.now();
@@ -170,8 +188,8 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
     if (handleTouch) {
-      final isMoved =
-          await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+      final cp = _cursorPosFor(d.localPosition);
+      final isMoved = await ffi.cursorModel.move(cp.dx, cp.dy);
       if (isMoved) {
         // If pan already handled 'down', don't send it again.
         if (lastTapDownDetails != null && !_touchModePanStarted) {
@@ -202,7 +220,7 @@ class _RawTouchGestureDetectorRegionState
       // em cima da pasta nao abriam a pasta).
       final pos = _lastTapDownPositionForMouseMode;
       if (pos != null) {
-        await ffi.cursorModel.move(pos.dx, pos.dy);
+        await _moveCursorToFinger(pos);
       }
       await inputModel.tap(MouseButtons.left);
     }
@@ -215,7 +233,7 @@ class _RawTouchGestureDetectorRegionState
     }
     if (handleTouch) {
       _lastPosOfDoubleTapDown = d.localPosition;
-      await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+      await _moveCursorToFinger(d.localPosition);
     } else {
       _lastTapDownPositionForMouseMode = d.localPosition;
     }
@@ -244,7 +262,7 @@ class _RawTouchGestureDetectorRegionState
       // Build 42: clique duplo no ponto tocado, colado.
       final pos = _lastTapDownPositionForMouseMode;
       if (pos != null) {
-        await ffi.cursorModel.move(pos.dx, pos.dy);
+        await _moveCursorToFinger(pos);
       }
     }
     await inputModel.tap(MouseButtons.left);
@@ -264,8 +282,7 @@ class _RawTouchGestureDetectorRegionState
       }
       _cacheLongPressPositionTs = DateTime.now().millisecondsSinceEpoch;
       if (ffiModel.isPeerMobile) {
-        await ffi.cursorModel
-            .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
+        await _moveCursorToFinger(_cacheLongPressPosition);
         await inputModel.tapDown(MouseButtons.left);
       }
     } else {
@@ -289,8 +306,8 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!ffi.ffiModel.isPeerMobile) {
       if (handleTouch) {
-        final isMoved = await ffi.cursorModel
-            .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
+        final cp = _cursorPosFor(_cacheLongPressPosition);
+        final isMoved = await ffi.cursorModel.move(cp.dx, cp.dy);
         if (!isMoved) {
           return;
         }
@@ -315,7 +332,7 @@ class _RawTouchGestureDetectorRegionState
       if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
         return;
       }
-      await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+      await _moveCursorToFinger(d.localPosition);
     }
   }
 
@@ -361,7 +378,7 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
-      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
+      await ffi.cursorModel.updatePan(d.delta, _cursorPosFor(d.localPosition), handleTouch);
     }
   }
 
@@ -383,8 +400,7 @@ class _RawTouchGestureDetectorRegionState
     }
     if (handleTouch) {
       if (lastTapDownDetails != null) {
-        await ffi.cursorModel.move(lastTapDownDetails.localPosition.dx,
-            lastTapDownDetails.localPosition.dy);
+        await _moveCursorToFinger(lastTapDownDetails.localPosition);
       }
       if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
         return;
@@ -405,23 +421,24 @@ class _RawTouchGestureDetectorRegionState
       // TODO: We should find a better way to send the first pan event as soon as possible.
       if (DateTime.now().millisecondsSinceEpoch - _cacheLongPressPositionTs <
           500) {
-        await ffi.cursorModel
-            .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
+        await _moveCursorToFinger(_cacheLongPressPosition);
       }
       // Build 42: arrastar direto no toque direto so move o
       // mouse, SEM apertar botao (era down imediato: arrastar
       // selecionava icones/texto sozinho). So aperta quem
-      // segurou o dedo parado ~350 ms antes de mexer (o pan
+      // segurou o dedo parado ~650 ms antes de mexer (o pan
       // so comeca depois da folga; encostar e ja arrastar
-      // comeca bem antes dos 350 ms).
+      // comeca bem antes dos 650 ms).
       _touchDragPressed = _tapDownAt != null &&
           DateTime.now().difference(_tapDownAt!) >=
-              const Duration(milliseconds: 350);
+              const Duration(milliseconds: 650);
       if (_touchDragPressed && !inputModel.relativeMouseMode.value) {
         await inputModel.sendMouse('down', MouseButtons.left);
       }
-      await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+      await _moveCursorToFinger(d.localPosition);
     } else {
+      // Build 43: modo mouse tambem nasce deslocado do dedo.
+      await _moveCursorToFinger(d.localPosition);
       final offset = ffi.cursorModel.offset;
       final cursorX = offset.dx;
       final cursorY = offset.dy;
