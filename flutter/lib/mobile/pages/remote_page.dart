@@ -1644,14 +1644,19 @@ class _MrFallbackCursorPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final h = height.clamp(8.0, 29.0).toDouble();
     final w = h * 17 / 26;
+    // Build 43: corpo da seta acima/esquerda, linha fina ate
+    // o ponto exato (ponta); cursor deslocado do dedo.
+    final o = Offset(tip.dx - w * 0.55, tip.dy - h * 1.35);
+    canvas.drawLine(o, tip,
+        Paint()..strokeWidth = 1.2..color = MyTheme.hudCyan.withOpacity(0.8));
     final path = Path()
-      ..moveTo(tip.dx, tip.dy)
-      ..lineTo(tip.dx, tip.dy + h)
-      ..lineTo(tip.dx + w * 0.42, tip.dy + h * 0.72)
-      ..lineTo(tip.dx + w * 0.62, tip.dy + h * 1.02)
-      ..lineTo(tip.dx + w * 0.82, tip.dy + h * 0.92)
-      ..lineTo(tip.dx + w * 0.60, tip.dy + h * 0.64)
-      ..lineTo(tip.dx + w, tip.dy + h * 0.64)
+      ..moveTo(o.dx, o.dy)
+      ..lineTo(tip.dx, o.dy + h)
+      ..lineTo(o.dx + w * 0.42, o.dy + h * 0.72)
+      ..lineTo(o.dx + w * 0.62, o.dy + h * 1.02)
+      ..lineTo(o.dx + w * 0.82, o.dy + h * 0.92)
+      ..lineTo(o.dx + w * 0.60, o.dy + h * 0.64)
+      ..lineTo(o.dx + w, o.dy + h * 0.64)
       ..close();
     // Build 31: halo sem blur (custo por movimento do cursor).
     canvas.drawPath(
