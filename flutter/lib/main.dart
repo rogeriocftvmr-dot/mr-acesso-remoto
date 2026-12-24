@@ -192,6 +192,13 @@ void runMainApp(bool startService) async {
       windowManager.hide();
     } else {
       windowManager.show();
+      // Build 21 (Windows): abre ocupando a tela toda do notebook.
+      // Antes abria no tamanho salvo/padrao (1280x720) e, em notebook
+      // com escala de 125%/150%, a janela estourava a area util e o
+      // primeiro acesso aparecia cortado, pela metade da tela.
+      if (isWindows && !bind.isIncomingOnly()) {
+        await windowManager.maximize();
+      }
       windowManager.focus();
       // Move registration of active main window here to prevent from async visible check.
       rustDeskWinManager.registerActiveWindow(kWindowMainId);
@@ -319,6 +326,16 @@ void runMultiWindow(
   }
   // show window from hidden status
   WindowController.fromWindowId(kWindowId!).show();
+  // Build 21 (Windows): sessao/Painel DVR abrem maximizados, tela
+  // toda do notebook, sem cortar. restoreWindowPosition acima
+  // restaurava tamanho salvo menor (ou 1280x720) e nunca maximizava.
+  if (isWindows &&
+      argument['screen_rect'] == null &&
+      (appType == kAppTypeDesktopRemote ||
+          appType == kAppTypeDesktopDvrPanel ||
+          appType == kAppTypeDesktopViewCamera)) {
+    await WindowController.fromWindowId(kWindowId!).maximize();
+  }
 }
 
 void runConnectionManagerScreen() async {
