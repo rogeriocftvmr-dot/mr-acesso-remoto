@@ -72,6 +72,8 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   Worker? _selectedWorker;
   final Rx<DvrCellStatus> _status = DvrCellStatus.connecting.obs;
   bool _audioMutedByQuad = false;
+  bool _everHadImage = false;
+  Timer? _refreshTimer;
 
   QuadModel get _model => widget.model;
   QuadSlotSpec get _spec => widget.spec;
@@ -110,6 +112,7 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     MrQuadTransferHub.instance.unregisterCell(widget.index);
     _progressTimer?.cancel();
     _selectedWorker?.dispose();
+    _refreshTimer?.cancel();
     super.dispose();
   }
 
@@ -135,9 +138,30 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     // Quadrado fixo: nunca segue cursor/janela do cliente para outro
     // monitor. Também é a marca que o clamp do mouse lê (patch-09).
     ffi.ffiModel.mrFixedDisplay = true;
+    // Build 21: politica ANTES da primeira imagem. Antes qualidade
+    // equilibrada + refresh so eram aplicados depois que a imagem
+    // chegava (_applyCellPolicy no callback) — o quadrado nascia
+    // com o padrao herdado e ficava preto/demorado no notebook.
+    bind.sessionSetImageQuality(
+        sessionId: ffi.sessionId, value: kRemoteImageQualityBalanced);
+    bind.sessionRefresh(sessionId: ffi.sessionId, display: _spec.displayIndex);
+    // Se a primeira imagem nao veio, pede quadro novo algumas vezes
+    // (2s, 5s, 10s) em vez de esperar preto ate o timeout de 60s.
+    var tentativas = 0;
+    _refreshTimer = Timer.periodic(const Duration(seconds: 2), (t) {
+      tentativas++;
+      if (_everHadImage || !mounted || tentativas > 5) {
+        t.cancel();
+        return;
+      }
+      bind.sessionRefresh(
+          sessionId: ffi.sessionId, display: _spec.displayIndex);
+    });
     ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       MrSiblingTokens.remember(
           _spec.peerId, bind.sessionGetConnToken(sessionId: ffi.sessionId));
+      _everHadImage = true;
+      _refreshTimer?.cancel();
       if (!mounted) return;
       _status.value = DvrCellStatus.connected;
       _progressTimer?.cancel();
@@ -403,15 +427,18 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
             bottom: 0,
             child: MrQuadTransferOverlay(cellIndex: widget.index),
           ),
-          if (_status.value == DvrCellStatus.connecting)
+          if (_status.value == DvrCellStatus.connecting && !_everHadImage)
             const Positioned.fill(
               child: IgnorePointer(
-                child: Center(
+                child: ColoredBox(
+                  color: MyTheme.hudPanel,
+                  child: Center(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                     CircularProgressIndicator(color: MyTheme.hudCyan),
                     SizedBox(height: 10),
                     Text('Conectando…', style: TextStyle(color: Colors.white)),
                   ]),
+                  ),
                 ),
               ),
             ),
