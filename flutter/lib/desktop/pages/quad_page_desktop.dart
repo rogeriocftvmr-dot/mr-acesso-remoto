@@ -31,6 +31,7 @@ import '../../common.dart';
 import '../../consts.dart';
 import '../../models/dvr_client_registry.dart';
 import '../../models/platform_model.dart';
+import '../../models/mr_session_pool.dart';
 import '../../models/quad_model.dart';
 import '../../models/quad_transfer.dart';
 import '../../common/widgets/quad_transfer_sheet.dart';
@@ -45,11 +46,16 @@ class QuadPageDesktop extends StatefulWidget {
   /// Quantos monitores esse cliente tem (da sessão principal).
   final int displayCount;
 
+  /// Build 23: token da sessao principal, repassado aos quadrados
+  /// para a irma nascer autorizada sem adivinhar pelo global.
+  final String? connToken;
+
   const QuadPageDesktop({
     Key? key,
     required this.peerId,
     required this.peerName,
     required this.displayCount,
+    this.connToken,
   }) : super(key: key);
 
   @override
@@ -130,46 +136,151 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
     );
   }
 
+  /// Build 23: a barra de telas da sessao normal DENTRO do quad.
+  /// Antes ela sumia ao abrir o quad e so restava a setinha de
+  /// voltar: para escolher tela uma por uma ou mexer nas
+  /// configuracoes tinha que sair do quad. Agora monitores
+  /// 1/2/3, Quad, Configuracoes e Voltar ficam aqui em cima,
+  /// sem sair do sistema das telas.
   Widget _buildTopBar(BuildContext context) {
     return Container(
       color: const Color(0xFF1A1A1A),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        children: [
-          IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white),
-            tooltip: 'Voltar para a sessão',
-            onPressed: () {
-              // Ampliado: voltar primeiro cai no quad; no quad, volta
-              // para a sessão principal (que ficou viva por baixo).
-              if (_model.focusedIndex.value != null) {
-                _model.focusedIndex.value = null;
-              } else {
-                Navigator.of(context).pop();
-              }
-            },
-          ),
-          const SizedBox(width: 8),
-          const Text(
-            'Quad 2x2',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
+      child: Obx(() {
+        final focused = _model.focusedIndex.value;
+        int? focusedDisplay;
+        if (focused != null) {
+          final spec = _model.slots[focused];
+          if (spec != null && spec.peerId == widget.peerId) {
+            focusedDisplay = spec.displayIndex;
+          }
+        }
+        return Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.arrow_back, color: Colors.white),
+              tooltip: 'Voltar para a sessão',
+              onPressed: () {
+                if (_model.focusedIndex.value != null) {
+                  _model.focusedIndex.value = null;
+                } else {
+                  Navigator.of(context).pop();
+                }
+              },
             ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              '2 cliques num quadrado amplia; 2 cliques de novo volta. '
-              'Quadrado vazio: clique para escolher a tela.',
-              style: TextStyle(color: Colors.grey[400], fontSize: 13),
-              overflow: TextOverflow.ellipsis,
+            const SizedBox(width: 4),
+            const Text(
+              'Quad 2x2',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: 16),
+            // Telas uma por uma, igual a sessao normal.
+            for (var m = 0; m < widget.displayCount; m++)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  avatar: const Icon(Icons.monitor, size: 16),
+                  label: Text('Tela ${m + 1}'),
+                  selected: focusedDisplay == m,
+                  onSelected: (_) => _showDisplay(m),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                avatar: const Icon(Icons.grid_view, size: 16),
+                label: const Text('Quad'),
+                selected: focused == null,
+                onSelected: (_) => _model.focusedIndex.value = null,
+              ),
+            ),
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.settings, color: Colors.white),
+              tooltip: 'Configurações do quad',
+              onSelected: (v) => _quadSetting(context, v),
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'atualizar',
+                  child: Text('Atualizar imagens agora'),
+                ),
+                PopupMenuItem(
+                  value: 'trocar',
+                  child: Text('Trocar tela do quadrado selecionado'),
+                ),
+                PopupMenuItem(
+                  value: 'ampliar',
+                  child: Text('Ampliar / voltar ao quad'),
+                ),
+                PopupMenuItem(
+                  value: 'voltar',
+                  child: Text('Voltar para a sessão'),
+                ),
+              ],
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '2 cliques num quadrado amplia; 2 cliques de novo volta.',
+                style: TextStyle(color: Colors.grey[400], fontSize: 13),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        );
+      }),
+    );
+  }
+
+  /// Mostra a tela [display] grande, sem sair do quad: amplia o
+  /// quadrado que ja tem esse monitor; se nenhum tem, coloca no
+  /// quadrado vazio (ou no selecionado) e amplia.
+  void _showDisplay(int display) {
+    for (var i = 0; i < QuadModel.slotCount; i++) {
+      final spec = _model.slots[i];
+      if (spec != null &&
+          spec.peerId == widget.peerId &&
+          spec.displayIndex == display) {
+        _model.selectedIndex.value = i;
+        _model.focusedIndex.value = i;
+        return;
+      }
+    }
+    var target = _model.slots.indexWhere((s) => s == null);
+    if (target < 0) target = _model.selectedIndex.value ?? 0;
+    _model.setSlot(
+      target,
+      QuadSlotSpec(
+        peerId: widget.peerId,
+        peerName: widget.peerName,
+        displayIndex: display,
       ),
     );
+    _model.selectedIndex.value = target;
+    _model.focusedIndex.value = target;
+  }
+
+  void _quadSetting(BuildContext context, String value) {
+    switch (value) {
+      case 'atualizar':
+        // Quadro completo ja em todas as telas deste cliente.
+        MrSessionPool.refreshPeer(widget.peerId);
+        break;
+      case 'trocar':
+        _openChooser(_model.selectedIndex.value ?? 0);
+        break;
+      case 'ampliar':
+        final focused = _model.focusedIndex.value;
+        _model.focusedIndex.value =
+            focused != null ? null : (_model.selectedIndex.value ?? 0);
+        break;
+      case 'voltar':
+        Navigator.of(context).pop();
+        break;
+    }
   }
 
   Widget _buildGrid() {
@@ -224,6 +335,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
       spec: spec,
       model: _model,
       onChange: () => _openChooser(index),
+      connToken: widget.connToken,
     );
   }
 
