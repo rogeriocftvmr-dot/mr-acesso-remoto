@@ -2614,7 +2614,11 @@ class CanvasModel with ChangeNotifier {
     final fit = _mobileFitScale(displayWidth, displayHeight, size);
     final imageModel = parent.target?.imageModel;
     if (imageModel == null || imageModel.image == null) return fit;
-    return max(fit, imageModel.minScale);
+    // Build 44: o piso da pinca nunca fica acima do contain —
+    // se a imagem entregue tem resolucao menor que a tela
+    // remota, minScale passava do enquadramento e afastar nao
+    // voltava a mostrar a tela inteira ("zoom nao tira").
+    return fit;
   }
 
   /// A tela está ampliada acima do contain justo (pinça ou dois
@@ -3120,7 +3124,13 @@ class CanvasModel with ChangeNotifier {
     final s = _scale;
     _scale *= v;
     final maxs = parent.target?.imageModel.maxScale ?? 1;
-    final mins = parent.target?.imageModel.minScale ?? 1;
+    var mins = parent.target?.imageModel.minScale ?? 1;
+    // Build 44: piso do zoom no celular e o contain justo,
+    // mesmo se minScale (pela resolucao da imagem) for maior.
+    if (isMobile) {
+      final fit = _currentMobileFitScale();
+      if (fit != null && fit > 0 && fit < mins) mins = fit;
+    }
     if (_scale > maxs) _scale = maxs;
     if (_scale < mins) _scale = mins;
     // (focalPoint.dx - _x_1) / s1 + displayOriginX = (focalPoint.dx - _x_2) / s2 + displayOriginX
