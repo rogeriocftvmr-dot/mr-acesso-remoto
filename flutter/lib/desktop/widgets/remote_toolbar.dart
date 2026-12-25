@@ -847,6 +847,9 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
             peerId: widget.id,
             peerName: pi.hostname.isNotEmpty ? pi.hostname : widget.id,
             displayCount: pi.displaysCount.value,
+            // Build 23: token fresco direto da sessao principal.
+            connToken:
+                bind.sessionGetConnToken(sessionId: widget.ffi.sessionId),
           ),
         ));
       },
