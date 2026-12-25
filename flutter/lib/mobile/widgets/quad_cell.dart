@@ -650,7 +650,14 @@ class _QuadCellState extends State<QuadCell> {
     // Build 37: cover SEMPRE (grade e tela grande) — a imagem
     // preenche o quadrado grande de ponta a ponta, sem faixa
     // preta dentro dele, corte mínimo centrado, sem distorcer.
-    final scale = math.max(box.width / remote.width, box.height / remote.height) *
+    // Build 44 (teste dele 25/12): cover CORTAVA topo e base —
+    // nao via barra de endereco/data e o mouse nao chegava na
+    // pasta do topo. Volta o contain justo (math.min), igual ao
+    // enquadramento aprovado no notebook: tela inteira visivel,
+    // maior tamanho sem deformar, faixas sao fundo HUD. Zoom da
+    // pinca multiplica este contain; afastar ate 1 volta
+    // enquadrado, sem corte nenhum.
+    final scale = math.min(box.width / remote.width, box.height / remote.height) *
         _zoom;
     final w = remote.width * scale;
     final h = remote.height * scale;
@@ -787,8 +794,11 @@ class _QuadCellState extends State<QuadCell> {
   Timer? _gridRightTimer;
   Timer? _gridHoldTimer; // build 42: arma segurar-arrastar
   bool _gridHoldArmed = false;
+  // Build 44: segurar a pasta e puxar para outra tela arma em
+  // 450 ms na grade (650 parecia nao pegar); pausa natural de
+  // ~400 ms continua sem selecionar e o direito segue 1000 ms.
   static const Duration _gridHoldDragDelay =
-      Duration(milliseconds: 650);
+      Duration(milliseconds: 450);
 
   /// Posicao do dedo na grade inteira (2x2, quadrados iguais):
   /// local da celula de origem + deslocamento dela na grade.
@@ -915,12 +925,12 @@ class _QuadCellState extends State<QuadCell> {
     // acima/esquerda do dedo, podendo estar no quadrado
     // vizinho; quem recebe o movimento e o quadrado do
     // CURSOR, no ponto deslocado exato (limitado a grade).
-    final g = _gridGlobal(event.localPosition) +
-        MrCursorPrefs.fingerOffset;
-    final cg = Offset(
-      g.dx.clamp(4.0, _bodySize.width * 2 - 4).toDouble(),
-      g.dy.clamp(4.0, _bodySize.height * 2 - 4).toDouble(),
-    );
+    // Build 44: mesma regra de borda da tela grande — perto da
+    // borda da grade o deslocamento diminui e a ponta alcanca
+    // topo/cantos/barra de tarefas de qualquer quadrado.
+    final cg = MrCursorPrefs.cursorLocalFor(
+        _gridGlobal(event.localPosition),
+        Size(_bodySize.width * 2, _bodySize.height * 2));
     final ccol = (cg.dx / _bodySize.width).floor().clamp(0, 1);
     final crow = (cg.dy / _bodySize.height).floor().clamp(0, 1);
     final cursorCell = _liveCells[crow * 2 + ccol];
@@ -1095,6 +1105,20 @@ class _QuadCellState extends State<QuadCell> {
   }
 
 
+  /// Build 44: pan nunca mostra vazio alem da tela do cliente.
+  /// No contain enquadrado (zoom 1) a imagem cabe inteira e o
+  /// pan e zero; ampliado, para nas bordas da imagem.
+  Offset _clampPan(Offset pan) {
+    final remote = _remoteSize();
+    if (remote == null || _bodySize.isEmpty) return Offset.zero;
+    final fit = _fitRectSize(_bodySize, remote);
+    if (fit == null) return Offset.zero;
+    final maxDx = ((fit.width - _bodySize.width) / 2).clamp(0.0, double.infinity);
+    final maxDy = ((fit.height - _bodySize.height) / 2).clamp(0.0, double.infinity);
+    return Offset(pan.dx.clamp(-maxDx, maxDx).toDouble(),
+        pan.dy.clamp(-maxDy, maxDy).toDouble());
+  }
+
   /// Build 40: tela acompanha o mouse (opcao ligada) — cursor
   /// chegando na borda desce/sobe a imagem junto, para alcancar
   /// o que esta cortado embaixo/em cima e navegar no zoom.
@@ -1261,12 +1285,30 @@ class _QuadCellState extends State<QuadCell> {
           _twoFingerMode = 2;
         }
       }
+      // Build 44: comecou deslizando (rolagem) e depois juntou/
+      // afastou os dedos de verdade = pinca. Antes o modo travava
+      // em rolagem e o zoom nao saia ("zoom nao tira"). Rebaseia
+      // distancia/zoom no ponto atual para nao dar salto.
+      if (_twoFingerMode == 2 && (dist - startDist).abs() > 24) {
+        _twoFingerMode = 1;
+        _pinchStartDist = dist;
+        _pinchStartZoom = _zoom;
+      }
       if (_twoFingerMode == 1 && startDist > 0) {
         final z = (_pinchStartZoom * dist / startDist).clamp(1.0, 3.5).toDouble();
         if (mounted) {
           setState(() {
+            // Ancora no ponto entre os dedos: o que esta sob a
+            // pinca fica sob a pinca, aproximando e afastando.
+            if (_zoom > 0 && z != _zoom && !_bodySize.isEmpty) {
+              final center = Offset(_bodySize.width / 2, _bodySize.height / 2);
+              final cOld = center + _pan;
+              final cNew = focal - (focal - cOld) * (z / _zoom);
+              _pan = cNew - center;
+            }
             _zoom = z;
             if (_zoom <= 1.01) { _zoom = 1; _pan = Offset.zero; }
+            _pan = _clampPan(_pan);
           });
         }
       } else if (_twoFingerMode == 2) {
@@ -1919,9 +1961,19 @@ class _QuadImagePainter extends CustomPainter {
       _drawImage(canvas, size, fallback!);
     }
     if (!framed) return;
-    // Build 37: moldura na borda do quadrado grande (a imagem
-    // cover já preenche o quadrado todo).
-    final dst = Offset.zero & size;
+    // Build 44: moldura em volta da imagem enquadrada (contain),
+    // nao da celula inteira.
+    final img2 = image ?? fallback;
+    final Rect dst;
+    if (img2 == null) {
+      dst = Offset.zero & size;
+    } else {
+      final sc = math.min(size.width / img2.width, size.height / img2.height) * zoom;
+      final w2 = img2.width * sc;
+      final h2 = img2.height * sc;
+      dst = Rect.fromLTWH((size.width - w2) / 2 + pan.dx,
+          (size.height - h2) / 2 + pan.dy, w2, h2);
+    }
     // Moldura HUD em volta da imagem enquadrada (só na grade).
     canvas.drawRRect(
       RRect.fromRectAndRadius(dst.deflate(0.75), const Radius.circular(4)),
@@ -1945,8 +1997,11 @@ class _QuadImagePainter extends CustomPainter {
       // mínimo centrado, sem esticar. Mesmo retângulo do toque
       // e do cursor (_fitRectSize).
       // Build 37: cover sempre, igual ao _fitRectSize.
+      // Build 44: contain justo (math.min), igual ao
+      // _fitRectSize — desenho, toque e cursor no mesmo
+      // retangulo, tela inteira sem cortar topo/base.
       final scale =
-          math.max(size.width / img.width, size.height / img.height) * zoom;
+          math.min(size.width / img.width, size.height / img.height) * zoom;
       final w = img.width * scale;
       final h = img.height * scale;
       // Build 35: MESMO desenho da sessão única direta, que abre
@@ -1979,5 +2034,7 @@ class _QuadImagePainter extends CustomPainter {
       oldDelegate.image != image ||
       oldDelegate.fallback != fallback ||
       oldDelegate.framed != framed ||
+      oldDelegate.zoom != zoom ||
+      oldDelegate.pan != pan ||
       oldDelegate.fullscreen != fullscreen;
 }
