@@ -37,6 +37,7 @@ import '../../common.dart';
 import '../../consts.dart';
 import '../../models/dvr_model.dart';
 import '../../models/model.dart';
+import '../../models/mr_session_pool.dart';
 import '../../models/platform_model.dart';
 import '../../models/quad_model.dart';
 import '../../models/quad_transfer.dart';
@@ -70,9 +71,11 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   FFI? _ffi;
   Timer? _progressTimer;
   Worker? _selectedWorker;
+  Worker? _entryWorker;
   final Rx<DvrCellStatus> _status = DvrCellStatus.connecting.obs;
   bool _audioMutedByQuad = false;
   bool _everHadImage = false;
+  MrWarmSession? _entry;
   Timer? _refreshTimer;
 
   QuadModel get _model => widget.model;
@@ -92,6 +95,26 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
       ffi: () => _ffi,
       connected: () => _status.value == DvrCellStatus.connected,
     ));
+    // Build 22: adota sessao aquecida do pool (pre-aquecida ao
+    // abrir a sessao principal). Sem aquecida, nasce agora pelo
+    // mesmo caminho, com token irmao — nunca pede aceite de novo.
+    _entry = MrSessionPool.acquire(
+      peerId: _spec.peerId,
+      displayIndex: _spec.displayIndex,
+      connToken: _siblingToken(),
+    );
+    if (_entry!.everHadImage) {
+      _everHadImage = true;
+      _status.value = DvrCellStatus.connected;
+    }
+    // Reconexao do pool troca o FFI: remonta a pagina com o novo.
+    _entryWorker = ever<DvrCellStatus>(_entry!.status, (st) {
+      if (!mounted) return;
+      if (_entry!.everHadImage) _everHadImage = true;
+      _status.value = st;
+      if (st == DvrCellStatus.connected) _progressTimer?.cancel();
+      setState(() {});
+    });
     _startProgressWatch();
     // O som segue o quadrado selecionado (mouse em cima), igual à grade
     // DVR: quem ficou para trás cala, o selecionado volta a falar.
@@ -112,7 +135,10 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     MrQuadTransferHub.instance.unregisterCell(widget.index);
     _progressTimer?.cancel();
     _selectedWorker?.dispose();
+    _entryWorker?.dispose();
     _refreshTimer?.cancel();
+    // Devolve viva ao pool: reabrir o quad adota a mesma.
+    MrSessionPool.release(_entry);
     super.dispose();
   }
 
@@ -131,13 +157,18 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   /// qualidade baixa fora do quadrado ampliado e som só no selecionado.
   void _bindFfi() {
     if (_ffi != null) return;
-    final pageWidget = _remotePageKey.currentWidget;
-    if (pageWidget is! desktop_remote.RemotePage) return;
-    final ffi = pageWidget.ffi;
+    final ffi = _entry?.ffi;
+    if (ffi == null) return;
     _ffi = ffi;
     // Quadrado fixo: nunca segue cursor/janela do cliente para outro
     // monitor. Também é a marca que o clamp do mouse lê (patch-09).
     ffi.ffiModel.mrFixedDisplay = true;
+    _entry?.setPerfMode(focused: _isFocused, visible: true);
+    if (_entry?.everHadImage ?? false) {
+      _everHadImage = true;
+      _status.value = DvrCellStatus.connected;
+      _progressTimer?.cancel();
+    }
     // Build 21: politica ANTES da primeira imagem. Antes qualidade
     // equilibrada + refresh so eram aplicados depois que a imagem
     // chegava (_applyCellPolicy no callback) — o quadrado nascia
@@ -486,6 +517,10 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
 
   Widget _buildRemotePage() {
     WidgetsBinding.instance.addPostFrameCallback((_) => _bindFfi());
+    final entryFfi = _entry?.ffi;
+    if (entryFfi == null) {
+      return const ColoredBox(color: MyTheme.hudPanel);
+    }
     return desktop_remote.RemotePage(
       key: _remotePageKey,
       id: _spec.peerId,
@@ -494,6 +529,7 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
       toolbarState: ToolbarState(),
       embedded: true,
       connToken: _siblingToken(),
+      existingFfi: entryFfi,
     );
   }
 }
