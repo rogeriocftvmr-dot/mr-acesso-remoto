@@ -201,6 +201,16 @@ class _RemotePageState extends State<RemotePage>
         registerToolbarShortcuts(context, widget.id, _ffi);
       }
     });
+    // Build 23: se esta sessao ja tinha imagem antes do callback
+    // ser registrado (restaurada/adotada), o prewarm da primeira
+    // imagem nunca disparava e o quad nascia frio. Aquece ja.
+    if (!widget.embedded && _ffi.imageModel.frameCount > 0) {
+      MrSessionPool.prewarm(
+        peerId: widget.id,
+        displayCount: _ffi.ffiModel.pi.displays.length,
+        connToken: bind.sessionGetConnToken(sessionId: _ffi.sessionId),
+      );
+    }
     _ffi.canvasModel.initializeEdgeScrollFallback(this);
     if (widget.existingFfi == null) {
       _ffi.start(
