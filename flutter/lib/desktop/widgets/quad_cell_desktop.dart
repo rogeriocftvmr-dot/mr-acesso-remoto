@@ -54,12 +54,20 @@ class QuadCellDesktop extends StatefulWidget {
   /// Toque no botão "trocar" da mini-barra (abre a folha de escolha).
   final VoidCallback onChange;
 
+  /// Build 23: token fresco da sessao principal que abriu o quad.
+  /// Antes o quadrado tentava adivinhar pelo gFFI global (que no
+  /// desktop pode ser outra sessao/aba) e caia sem token: irma
+  /// nascia pedindo aceite/senha sozinha e ficava em Conectando
+  /// com o PC ligado. Quem abre o quad passa o token direto.
+  final String? connToken;
+
   const QuadCellDesktop({
     Key? key,
     required this.index,
     required this.spec,
     required this.model,
     required this.onChange,
+    this.connToken,
   }) : super(key: key);
 
   @override
@@ -67,7 +75,12 @@ class QuadCellDesktop extends StatefulWidget {
 }
 
 class _QuadCellDesktopState extends State<QuadCellDesktop> {
-  final GlobalKey _remotePageKey = GlobalKey();
+  /// Build 23: uma GlobalKey por sessao do pool. A chave unica
+  /// antiga prendia o RemotePage ao FFI da primeira tentativa:
+  /// quando o pool reconectava e trocava o FFI, a pagina continuava
+  /// mostrando a sessao morta e o quadrado ficava em Conectando
+  /// para sempre, mesmo com a sessao nova ja com imagem.
+  final Map<String, GlobalKey> _pageKeys = {};
   FFI? _ffi;
   Timer? _progressTimer;
   Worker? _selectedWorker;
@@ -103,7 +116,11 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
       displayIndex: _spec.displayIndex,
       connToken: _siblingToken(),
     );
-    if (_entry!.everHadImage) {
+    // Estado real da sessao adotada ja na abertura: com imagem
+    // entra conectado, sem passar por Conectando.
+    _status.value = _entry!.status.value;
+    if (_entry!.everHadImage ||
+        _entry!.status.value == DvrCellStatus.connected) {
       _everHadImage = true;
       _status.value = DvrCellStatus.connected;
     }
@@ -113,6 +130,8 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
       if (_entry!.everHadImage) _everHadImage = true;
       _status.value = st;
       if (st == DvrCellStatus.connected) _progressTimer?.cancel();
+      // Pool trocou o FFI (reconexao): religar neste quadrado ja.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _bindFfi());
       setState(() {});
     });
     _startProgressWatch();
@@ -156,10 +175,20 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   /// política do quadrado: monitor fixo, mouse relativo desligado,
   /// qualidade baixa fora do quadrado ampliado e som só no selecionado.
   void _bindFfi() {
-    if (_ffi != null) return;
     final ffi = _entry?.ffi;
-    if (ffi == null) return;
+    if (ffi == null || !mounted) return;
+    // Build 23: religar quando o pool troca o FFI. Antes
+    // "if (_ffi != null) return" prendia o quadrado na sessao
+    // morta da primeira tentativa.
+    if (_ffi == ffi) return;
+    _refreshTimer?.cancel();
     _ffi = ffi;
+    if (_entry!.everHadImage ||
+        _entry!.status.value == DvrCellStatus.connected) {
+      _everHadImage = true;
+      _status.value = DvrCellStatus.connected;
+      _progressTimer?.cancel();
+    }
     // Quadrado fixo: nunca segue cursor/janela do cliente para outro
     // monitor. Também é a marca que o clamp do mouse lê (patch-09).
     ffi.ffiModel.mrFixedDisplay = true;
@@ -181,7 +210,12 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     var tentativas = 0;
     _refreshTimer = Timer.periodic(const Duration(seconds: 2), (t) {
       tentativas++;
-      if (_everHadImage || !mounted || tentativas > 5) {
+      // FFI trocou de novo: este vigia e da sessao velha, para.
+      if (_ffi != ffi) {
+        t.cancel();
+        return;
+      }
+      if (_everHadImage || !mounted || tentativas > 15) {
         t.cancel();
         return;
       }
@@ -507,6 +541,9 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   // Token da sessão já autorizada deste cliente: a principal (viva por
   // baixo do quad) ou a primeira célula dele que já conectou.
   String? _siblingToken() {
+    // Build 23: token direto de quem abriu o quad primeiro.
+    final direto = widget.connToken;
+    if (direto != null && direto.isNotEmpty) return direto;
     final peerId = _spec.peerId.replaceAll(' ', '');
     if (!gFFI.closed && gFFI.id.replaceAll(' ', '') == peerId) {
       final token = bind.sessionGetConnToken(sessionId: gFFI.sessionId);
@@ -522,7 +559,10 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
       return const ColoredBox(color: MyTheme.hudPanel);
     }
     return desktop_remote.RemotePage(
-      key: _remotePageKey,
+      // Chave por sessao: FFI novo do pool remonta a pagina com a
+      // sessao viva; mesmo FFI preserva estado ao ampliar/voltar.
+      key: _pageKeys.putIfAbsent(
+          entryFfi.sessionId.toString(), () => GlobalKey()),
       id: _spec.peerId,
       // Nasce já no monitor deste quadrado.
       display: _spec.displayIndex,
