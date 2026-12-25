@@ -2531,7 +2531,19 @@ class CanvasModel with ChangeNotifier {
   /// teclado abrir/fechar). Mudança menor que 1 px é ignorada para
   /// não desfazer o zoom/arrasto do técnico a cada rebuild.
   void setMobileViewportSize(Size size) {
-    if (!isMobile || size.isEmpty) return;
+    if (!isMobile) return;
+    setViewportSize(size);
+  }
+
+  /// Build 22 (Windows): area REAL onde a imagem e desenhada
+  /// (sessao maximizada ou quadrado do quad/grade), medida pelo
+  /// LayoutBuilder da pagina. Sem isto getSize() usava a janela
+  /// inteira: no quad a imagem era enquadrada para a janela toda
+  /// e cortada dentro do quadrado; na sessao, barra de titulo/abas
+  /// entravam na conta e a tela nao ficava enquadrada no tamanho
+  /// do notebook.
+  void setViewportSize(Size size) {
+    if (size.isEmpty) return;
     final old = _mobileViewportSize;
     if (old != null &&
         (old.width - size.width).abs() < 1 &&
@@ -2648,7 +2660,7 @@ class CanvasModel with ChangeNotifier {
 
   Size getSize() {
     final viewport = _mobileViewportSize;
-    if (isMobile && viewport != null && !viewport.isEmpty) {
+    if (viewport != null && !viewport.isEmpty) {
       return viewport;
     }
     final mediaData = MediaQueryData.fromView(ui.window);
@@ -2741,8 +2753,12 @@ class CanvasModel with ChangeNotifier {
     // Quem quer outro tamanho usa a pinça (zoom + arrasto, com piso
     // no enquadramento) ou o estilo personalizado, que continua
     // respeitado abaixo. No PC nada muda.
-    if (isMobile &&
-        style != kRemoteViewStyleCustom &&
+    // Build 22 (Windows): contain justo tambem no PC/notebook —
+    // imagem inteira, fixa, enquadrada exatamente na area util
+    // maximizada (ou no quadrado), sem cortar e sem sobrar alem
+    // das faixas da proporcao. Antes "original" caia em
+    // 1/densidade e a tela nao encaixava no notebook.
+    if (style != kRemoteViewStyleCustom &&
         displayWidth != 0 &&
         displayHeight != 0 &&
         size.width != 0 &&
@@ -2768,10 +2784,9 @@ class CanvasModel with ChangeNotifier {
 
     _devicePixelRatio = ui.window.devicePixelRatio;
     if (kIgnoreDpi) {
-      if (style == kRemoteViewStyleOriginal && !isMobile) {
-        // Build 29: no celular NÃO volta para 1/densidade — é essa
-        // linha que produzia a faixinha (ver enquadramento acima).
-        _scale = 1.0 / _devicePixelRatio;
+      if (false) {
+        // Build 22: nem celular nem PC voltam para 1/densidade —
+        // era isso que desenquadrava a tela (ver acima).
       } else if (_scale != 0 && style == kRemoteViewStyleCustom) {
         _scale /= _devicePixelRatio;
       }
@@ -3128,18 +3143,15 @@ class CanvasModel with ChangeNotifier {
   reset() {
     _scale = _lastViewStyle.scale;
     _devicePixelRatio = ui.window.devicePixelRatio;
-    if (isMobile && _lastViewStyle.style != kRemoteViewStyleCustom) {
-      // Build 29: voltar ao enquadramento justo no celular, nunca
-      // à faixinha de 1/densidade (mesma regra do updateViewStyle).
+    if (_lastViewStyle.style != kRemoteViewStyleCustom) {
+      // Build 22: voltar ao enquadramento justo no celular E no
+      // notebook, nunca a 1/densidade (mesma regra acima).
       final dw = getDisplayWidth();
       final dh = getDisplayHeight();
       final size = getSize();
       if (dw != 0 && dh != 0 && size.width != 0 && size.height != 0) {
         _scale = _mobileFitScale(dw, dh, size);
       }
-    } else if (kIgnoreDpi &&
-        _lastViewStyle.style == kRemoteViewStyleOriginal) {
-      _scale = 1.0 / _devicePixelRatio;
     }
     _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
     bind.sessionSetViewStyle(sessionId: sessionId, value: _lastViewStyle.style);
