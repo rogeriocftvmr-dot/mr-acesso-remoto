@@ -150,10 +150,23 @@ class _RawTouchGestureDetectorRegionState
   Offset _cursorPosFor(Offset finger) {
     if (!isMobile) return finger;
     final size = MediaQueryData.fromView(View.of(context)).size;
-    final p = finger + const Offset(-64, -84);
+    // Build 44: perto da borda direita/de baixo o deslocamento
+    // diminui ate zerar na borda — a ponta alcanca topo, cantos
+    // e barra de tarefas, sem parar antes (mesma regra do quad).
+    double fade(double pos, double extent) {
+      if (extent <= 0) return 0;
+      final rest = extent - pos;
+      if (rest >= 160) return 1;
+      if (rest <= 0) return 0;
+      return rest / 160;
+    }
+    final p = Offset(
+      finger.dx - 64 * fade(finger.dx, size.width),
+      finger.dy - 84 * fade(finger.dy, size.height),
+    );
     return Offset(
-      p.dx.clamp(4.0, size.width > 8 ? size.width - 4 : 4.0).toDouble(),
-      p.dy.clamp(4.0, size.height > 8 ? size.height - 4 : 4.0).toDouble(),
+      p.dx.clamp(0.0, size.width).toDouble(),
+      p.dy.clamp(0.0, size.height).toDouble(),
     );
   }
   Future<void> _moveCursorToFinger(Offset finger) async {
@@ -538,7 +551,11 @@ class _RawTouchGestureDetectorRegionState
       // mobile — Build 40: dois dedos deslizando juntos sem
       // pinçar = rolagem (roda do mouse); pinçando = zoom e
       // arrastar navega no zoom (pan).
-      if ((d.scale - 1).abs() < 0.04 && d.focalPointDelta.dy.abs() > 0.5) {
+      // Build 44: limiar menor e _scale sempre atualizado —
+      // comecar deslizando e depois pincar vira zoom sem salto,
+      // e afastar volta ate o enquadramento inteiro.
+      if ((d.scale - 1).abs() < 0.02 && d.focalPointDelta.dy.abs() > 0.5) {
+        _scale = d.scale;
         _mouseScrollIntegral += d.focalPointDelta.dy / 16;
         while (_mouseScrollIntegral.abs() >= 1) {
           final step = _mouseScrollIntegral > 0 ? 1 : -1;
