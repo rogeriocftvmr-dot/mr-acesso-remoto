@@ -16,6 +16,7 @@ import '../../common/widgets/dialog.dart';
 import '../../common/widgets/toolbar.dart';
 import '../../models/model.dart';
 import '../../models/input_model.dart';
+import '../../models/mr_session_pool.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../update/mr_update.dart';
@@ -51,6 +52,7 @@ class RemotePage extends StatefulWidget {
     this.isSharedPassword,
       this.embedded = false,
     this.connToken,
+    this.existingFfi,
   }) : super(key: key) {
     initSharedStates(id);
   }
@@ -70,6 +72,9 @@ class RemotePage extends StatefulWidget {
   // MR Acesso Remoto: token da sessão irmã já autorizada (quad/grade),
   // para o host não pedir aceite/senha de novo em cada quadrado.
   final String? connToken;
+  // Build 22: sessao ja aquecida do pool (quad desktop). Quem
+  // adota nao inicia nem fecha: fechar a pagina devolve ao pool.
+  final FFI? existingFfi;
   final SimpleWrapper<State<RemotePage>?> _lastState = SimpleWrapper(null);
   final DesktopTabController? tabController;
 
@@ -158,7 +163,7 @@ class _RemotePageState extends State<RemotePage>
   void initState() {
     super.initState();
     MrUpdateService.sessionStarted();
-    _ffi = FFI(widget.sessionId);
+    _ffi = widget.existingFfi ?? FFI(widget.sessionId);
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
@@ -168,6 +173,16 @@ class _RemotePageState extends State<RemotePage>
     }
     Get.put<FFI>(_ffi, tag: widget.id);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
+      // Build 22: sessao principal viva -> aquece os monitores em
+      // segundo plano (igual celular). Abrir o quad adota sessao
+      // com imagem, sem Conectando demorado. Embedded nao aquece.
+      if (!widget.embedded) {
+        MrSessionPool.prewarm(
+          peerId: widget.id,
+          displayCount: _ffi.ffiModel.pi.displays.length,
+          connToken: bind.sessionGetConnToken(sessionId: _ffi.sessionId),
+        );
+      }
       _ffi.canvasModel.activateLocalCursor();
       showKBLayoutTypeChooserIfNeeded(
           _ffi.ffiModel.pi.platform, _ffi.dialogManager);
@@ -187,7 +202,8 @@ class _RemotePageState extends State<RemotePage>
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);
-    _ffi.start(
+    if (widget.existingFfi == null) {
+      _ffi.start(
       widget.id,
       password: widget.password,
       loginMethod: widget.loginMethod,
@@ -198,11 +214,20 @@ class _RemotePageState extends State<RemotePage>
       display: widget.display,
       displays: widget.displays,
       connToken: widget.connToken,
-    );
+      );
+    } else {
+      // Adotada do pool: imagem ja viva, so pede quadro completo
+      // ja e reenquadra na area do quadrado.
+      bind.sessionRefresh(
+          sessionId: _ffi.sessionId, display: widget.display ?? 0);
+      _ffi.canvasModel.updateViewStyle();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
-      _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      if (widget.existingFfi == null) {
+        _ffi.dialogManager.showLoading(translate('Connecting...'),
+            onCancel: closeConnection);
+      }
     });
     WakelockManager.enable(_uniqueKey);
 
@@ -662,7 +687,9 @@ class _RemotePageState extends State<RemotePage>
   @override
   Future<void> dispose() async {
     MrUpdateService.sessionEnded();
-    final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
+    final closeSession = widget.existingFfi != null
+        ? false
+        : (closeSessionOnDispose.remove(widget.id) ?? true);
 
     // https://github.com/flutter/flutter/issues/64935
     if (isMacOS) {
@@ -694,13 +721,19 @@ class _RemotePageState extends State<RemotePage>
     }
     DesktopMultiWindow.removeListener(this);
     _ffi.dialogManager.hideMobileActionsOverlay();
-    _ffi.imageModel.disposeImage();
-    _ffi.cursorModel.disposeImages();
+    if (widget.existingFfi == null) {
+      _ffi.imageModel.disposeImage();
+      _ffi.cursorModel.disposeImages();
+    }
     _rawKeyFocusNode.dispose();
     if (closeSession) {
       clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     }
-    await _ffi.close(closeSession: closeSession);
+    // Build 22: adotada do pool nao fecha nem limpa modelos —
+    // volta viva para o pool (reabrir o quad e instantaneo).
+    if (widget.existingFfi == null) {
+      await _ffi.close(closeSession: closeSession);
+    }
     _timer?.cancel();
     _ffi.dialogManager.dismissAll();
     if (closeSession) {
@@ -708,8 +741,10 @@ class _RemotePageState extends State<RemotePage>
           overlays: SystemUiOverlay.values);
     }
     WakelockManager.disable(_uniqueKey);
-    await Get.delete<FFI>(tag: widget.id);
-    removeSharedStates(widget.id);
+    if (widget.existingFfi == null) {
+      await Get.delete<FFI>(tag: widget.id);
+      removeSharedStates(widget.id);
+    }
   }
 
   Widget emptyOverlay() => BlockableOverlay(
@@ -1084,6 +1119,9 @@ class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
               _callbackScheduled = false;
               final currentSize = _lastSize;
               if (mounted && currentSize != null) {
+                // Build 22: area real (sessao maximizada ou
+                // quadrado) antes de enquadrar.
+                widget.canvasModel.setViewportSize(currentSize);
                 widget.canvasModel.updateViewStyle();
                 widget.inputModel.updateImageWidgetSize(currentSize);
               }
