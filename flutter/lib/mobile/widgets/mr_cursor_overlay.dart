@@ -61,11 +61,29 @@ class MrCursorPrefs {
   // clicado: toque e dois toques clicam onde ele esta vendo
   // o mouse, nao embaixo do dedo.
   static const Offset fingerOffset = Offset(-64, -84);
+  // Build 44 (teste dele 25/12): a ponta alcanca QUALQUER ponto,
+  // inclusive topo, cantos e barra de tarefas. Perto da borda
+  // direita/de baixo o deslocamento DIMINUI aos poucos (ultimos
+  // 160 px) ate zerar na borda: dedo na borda = ponta na borda,
+  // sem parar antes. Longe das bordas o deslocamento cheio
+  // (-64,-84) mantem o mouse fora do dedo, como aprovado.
+  // No topo/esquerda a ponta encosta em 0 (antes parava em 4 e,
+  // com o cover cortando a imagem, nunca chegava na pasta).
   static Offset cursorLocalFor(Offset finger, Size body) {
-    final p = finger + fingerOffset;
+    double fade(double pos, double extent) {
+      if (extent <= 0) return 0;
+      final rest = extent - pos;
+      if (rest >= 160) return 1;
+      if (rest <= 0) return 0;
+      return rest / 160;
+    }
+    final p = Offset(
+      finger.dx + fingerOffset.dx * fade(finger.dx, body.width),
+      finger.dy + fingerOffset.dy * fade(finger.dy, body.height),
+    );
     return Offset(
-      p.dx.clamp(4.0, body.width > 8 ? body.width - 4 : 4.0).toDouble(),
-      p.dy.clamp(4.0, body.height > 8 ? body.height - 4 : 4.0).toDouble(),
+      p.dx.clamp(0.0, body.width).toDouble(),
+      p.dy.clamp(0.0, body.height).toDouble(),
     );
   }
   static void bigger() => setScale(scale.value + 0.15);
