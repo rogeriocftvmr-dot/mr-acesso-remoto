@@ -382,7 +382,12 @@ class MrWarmSession {
   /// Senha e código de verificação desligam o vigia (esperam gente).
   void _armProgressTimer(FFI ffi) {
     _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 15), () {
+    // Build 23 (Windows): notebook e rapido e a rota ja e
+    // conhecida da principal; 15 s em Conectando e tempo demais
+    // na frente dele. Desktop tenta de novo com 7 s. Celular
+    // mantem 15 s (build 43 aprovada nao muda).
+    _progressTimer =
+        Timer(Duration(seconds: _isDesktop ? 7 : 15), () {
       if (_closed || _ffi != ffi) return;
       if (status.value == DvrCellStatus.connecting && !_autoRetry()) {
         status.value = DvrCellStatus.noProgress;
@@ -824,6 +829,18 @@ class MrSessionPool {
       session._close();
     }
     MrSiblingTokens.forget(peerId);
+  }
+
+  /// Build 23: quadro completo ja em todas as sessoes vivas
+  /// deste cliente (botao Configuracoes do quad desktop).
+  static void refreshPeer(String peerId) {
+    final clean = peerId.replaceAll(' ', '');
+    for (final session in _sessions.values) {
+      if (session.peerId == clean && !session.closed) {
+        session.revive(hard: true);
+        session.requestRefresh();
+      }
+    }
   }
 
   static void closeAll() {
