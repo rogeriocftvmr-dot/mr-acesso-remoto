@@ -1162,7 +1162,10 @@ class _QuadCellState extends State<QuadCell> {
   // lugar e a pasta nao abria. Arrastar continua movendo o
   // cursor sem clicar; tocar clica na pasta tocada.
   void _doubleClickAtTap(Offset pos) {
-    _moveCursorToFinger(pos);
+    // Build 45 (video dele 27/12): no modo mouse o cursor
+    // CONTINUA onde esta e o clique sai nele; so no toque
+    // direto o clique vai para onde o dedo tocou.
+    if (!_mouseMode) _moveCursorToFinger(pos);
     _ffi?.inputModel.tap(MouseButtons.left);
     _ffi?.inputModel.tap(MouseButtons.left);
   }
@@ -1170,7 +1173,7 @@ class _QuadCellState extends State<QuadCell> {
   /// Clique do toque simples (no cursor, no modo mouse; onde
   /// tocou, no toque direto).
   void _clickAtTap(Offset pos) {
-    _moveCursorToFinger(pos);
+    if (!_mouseMode) _moveCursorToFinger(pos);
     _ffi?.inputModel.tap(MouseButtons.left);
   }
 
@@ -1244,7 +1247,10 @@ class _QuadCellState extends State<QuadCell> {
       return;
     }
     _discardPendingTap();
-    _moveCursorToFinger(event.localPosition);
+    // Build 45: encostar o dedo NAO pula o mouse para o dedo
+    // no modo mouse ("o mouse esta aqui, ele continua la e eu
+    // so vou movimentar ele"). So o toque direto posiciona.
+    if (!_mouseMode) _moveCursorToFinger(event.localPosition);
     // Build 42: segurar-e-arrastar (selecionar) so arma com o
     // dedo PARADO 650 ms (build 43; 350 armava na pausa natural dele). Mexeu antes disso = arrastar direto,
     // que so move o mouse e nunca aperta botao (regra da 38).
@@ -1261,7 +1267,7 @@ class _QuadCellState extends State<QuadCell> {
       }
       _rightClicked = true;
       final down = _downPos;
-      if (down != null) _moveCursorToFinger(down);
+      if (down != null && !_mouseMode) _moveCursorToFinger(down);
       _ffi?.inputModel.tap(MouseButtons.right);
     });
   }
@@ -1281,7 +1287,7 @@ class _QuadCellState extends State<QuadCell> {
       if (_twoFingerMode == 0) {
         if ((dist - startDist).abs() > 14) {
           _twoFingerMode = 1;
-        } else if ((focal.dy - lastFocal.dy).abs() > 10) {
+        } else if ((focal - lastFocal).distance > 10) {
           _twoFingerMode = 2;
         }
       }
@@ -1311,6 +1317,15 @@ class _QuadCellState extends State<QuadCell> {
             _pan = _clampPan(_pan);
           });
         }
+      } else if (_twoFingerMode == 2 && _zoom > 1.01) {
+        // Build 45 ("da o zoom, mas nao sobe, nao desce...
+        // poder arrastar ele pra la e pra outro, nao vai"):
+        // ampliado, dois dedos deslizando PASSEIAM a imagem
+        // para cima/baixo/lados ate as bordas (barra de
+        // tarefas incluida). Sem zoom, segue a rolagem.
+        if (mounted) {
+          setState(() => _pan = _clampPan(_pan + (focal - lastFocal)));
+        }
       } else if (_twoFingerMode == 2) {
         _scrollAccum += focal.dy - lastFocal.dy;
         while (_scrollAccum.abs() >= 16) {
@@ -1339,14 +1354,25 @@ class _QuadCellState extends State<QuadCell> {
     // segurou o dedo parado 650 ms ANTES de mexer (_holdArmed).
     if (!_dragging && _moved && _holdArmed) {
       _longPressTimer?.cancel();
-      _moveCursorToFinger(down);
+      if (!_mouseMode) _moveCursorToFinger(down);
       _ffi?.inputModel.tapDown(MouseButtons.left);
       _dragging = true;
     }
-    // Build 43: arrastar so move o cursor deslocado, 1:1 com
-    // o dedo mantendo a distancia, sem apertar botao nem
-    // selecionar (selecionar so segurar parado intencional).
-    _moveCursorToFinger(event.localPosition);
+    // Build 45: modo mouse = trackpad de verdade. Arrastar
+    // anda o cursor PELO DESLOCAMENTO do dedo a partir de
+    // onde ele ja estava (_moveCursorBy existia desde a 39
+    // mas nunca era chamado: o modo so trocava o rotulo e o
+    // cursor pulava para o dedo). Com isso a tela acompanha
+    // o mouse na borda (_followCursor) e da para passear no
+    // zoom ate embaixo. Toque direto segue absoluto 1:1
+    // deslocado do dedo (build 43), sem selecionar.
+    if (_mouseMode) {
+      if (previous != null) {
+        _moveCursorBy(event.localPosition - previous);
+      }
+    } else {
+      _moveCursorToFinger(event.localPosition);
+    }
   }
 
   void _onPointerUp(PointerEvent event) {
