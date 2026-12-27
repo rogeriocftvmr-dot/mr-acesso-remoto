@@ -329,6 +329,17 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
   Widget _buildSlot(int index) {
     final spec = _model.slots[index];
     if (spec == null) return _buildEmptySlot(index);
+    // Build 25: um quadrado que falhar ao montar nao derruba a
+    // pagina do quad nem a barra de telas.
+    try {
+      return _buildCell(index, spec);
+    } catch (e, st) {
+      debugPrint('MR quad: quadrado $index falhou ao montar: $e\n$st');
+      return _buildEmptySlot(index);
+    }
+  }
+
+  Widget _buildCell(int index, QuadSlotSpec spec) {
     return QuadCellDesktop(
       key: _keyFor(index, spec),
       index: index,
