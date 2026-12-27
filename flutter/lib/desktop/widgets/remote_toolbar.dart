@@ -841,17 +841,33 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       icon: const Icon(Icons.grid_view, size: 20),
       tooltip: 'Quad 2x2',
       onPressed: () {
-        final pi = widget.ffi.ffiModel.pi;
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => QuadPageDesktop(
-            peerId: widget.id,
-            peerName: pi.hostname.isNotEmpty ? pi.hostname : widget.id,
-            displayCount: pi.displaysCount.value,
-            // Build 23: token fresco direto da sessao principal.
-            connToken:
-                bind.sessionGetConnToken(sessionId: widget.ffi.sessionId),
-          ),
-        ));
+        // Build 25: abrir o quad NUNCA pode falhar em silencio.
+        // A barra vive num Overlay da sessao; Navigator.of(context)
+        // comum pode cair num navegador interno que nao mostra a
+        // rota. rootNavigator empurra na janela de verdade, e
+        // qualquer erro fica no log em vez de clique morto.
+        try {
+          final pi = widget.ffi.ffiModel.pi;
+          final displays = pi.displaysCount.value > 0
+              ? pi.displaysCount.value
+              : pi.displays.length;
+          debugPrint(
+              'MR quad: abrindo quad de ${widget.id} telas=$displays');
+          Navigator.of(context, rootNavigator: true).push(
+            MaterialPageRoute(
+              builder: (_) => QuadPageDesktop(
+                peerId: widget.id,
+                peerName: pi.hostname.isNotEmpty ? pi.hostname : widget.id,
+                displayCount: displays > 0 ? displays : 1,
+                // Build 23: token fresco direto da sessao principal.
+                connToken:
+                    bind.sessionGetConnToken(sessionId: widget.ffi.sessionId),
+              ),
+            ),
+          );
+        } catch (e, st) {
+          debugPrint('MR quad: erro ao abrir o quad: $e\n$st');
+        }
       },
     ));
     toolbarItems
