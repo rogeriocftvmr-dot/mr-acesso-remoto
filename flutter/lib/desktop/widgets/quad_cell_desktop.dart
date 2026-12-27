@@ -162,13 +162,11 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   }
 
   void _startProgressWatch() {
+    // Build 24: sem prazo manual no quadrado. Quem vigia e o
+    // pool, que reconecta sozinho enquanto o quadrado estiver
+    // aberto; o aviso de cliente desligado com Tentar de novo
+    // aparecia com o PC ligado e as 3 telas vivas.
     _progressTimer?.cancel();
-    _progressTimer = Timer(const Duration(seconds: 60), () {
-      if (!mounted) return;
-      if (_status.value == DvrCellStatus.connecting) {
-        _status.value = DvrCellStatus.noProgress;
-      }
-    });
   }
 
   /// Pega o FFI do RemotePage depois do primeiro quadro e aplica a
@@ -492,47 +490,26 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
             bottom: 0,
             child: MrQuadTransferOverlay(cellIndex: widget.index),
           ),
-          if (_status.value == DvrCellStatus.connecting && !_everHadImage)
-            const Positioned.fill(
+          if ((_status.value == DvrCellStatus.connecting ||
+                  _status.value == DvrCellStatus.noProgress) &&
+              !_everHadImage)
+            Positioned.fill(
               child: IgnorePointer(
                 child: ColoredBox(
                   color: MyTheme.hudPanel,
                   child: Center(
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    CircularProgressIndicator(color: MyTheme.hudCyan),
-                    SizedBox(height: 10),
-                    Text('Conectando…', style: TextStyle(color: Colors.white)),
-                  ]),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const CircularProgressIndicator(color: MyTheme.hudCyan),
+                      const SizedBox(height: 10),
+                      Text(_entry?.waitText.value ?? 'Conectando…',
+                          style: const TextStyle(color: Colors.white)),
+                    ]),
                   ),
                 ),
               ),
             ),
-          if (_status.value == DvrCellStatus.noProgress)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Container(
-                color: Colors.black.withOpacity(0.85),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Demorando para conectar… confira se o '
-                        'computador do cliente está ligado.',
-                        style: TextStyle(color: Colors.white, fontSize: 13),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => _model.retrySlot(widget.index),
-                      child: const Text('Tentar de novo'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          // Build 24: sem faixa manual. Reconexao e automatica
+          // no pool; o veu Conectando/Reconectando cobre a espera.
         ],
       );
     });
