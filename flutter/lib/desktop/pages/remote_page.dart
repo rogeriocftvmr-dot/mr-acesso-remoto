@@ -171,7 +171,13 @@ class _RemotePageState extends State<RemotePage>
       _tabStateSubscription =
           widget.tabController?.state.listen(_onMacOSTabStateChanged);
     }
-    Get.put<FFI>(_ffi, tag: widget.id);
+    // Build 25: quadrado embutido NAO registra com a etiqueta do
+    // cliente. Os 3 quadrados + a sessao principal usam o mesmo
+    // widget.id: registrar todos com a mesma etiqueta fazia um
+    // quadrado roubar o registro da principal (e do vizinho).
+    // Embutido registra pela sessao dele; principal igual a antes.
+    Get.put<FFI>(_ffi,
+        tag: widget.embedded ? 'mr-quad-${_ffi.sessionId}' : widget.id);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       // Build 22: sessao principal viva -> aquece os monitores em
       // segundo plano (igual celular). Abrir o quad adota sessao
@@ -231,8 +237,15 @@ class _RemotePageState extends State<RemotePage>
       // Build 24: a textura e do monitor DESTE quadrado. Sem isto
       // a sessao adotada (que nao passa pelo start) ficava com a
       // textura do monitor 0 e o quadrado dos monitores 2/3 preto.
-      _ffi.textureModel
-          .updateCurrentDisplay(widget.display ?? _ffi.ffiModel.pi.currentDisplay);
+      // Build 25: textura nunca derruba a abertura do quad. Se a
+      // criacao falhar, o quadrado abre mesmo assim e o build
+      // seguinte tenta de novo (getBodyForDesktop).
+      try {
+        _ffi.textureModel.updateCurrentDisplay(
+            widget.display ?? _ffi.ffiModel.pi.currentDisplay);
+      } catch (e) {
+        debugPrint('MR quad: textura do quadrado falhou ao abrir: $e');
+      }
       bind.sessionRefresh(
           sessionId: _ffi.sessionId, display: widget.display ?? 0);
       _ffi.canvasModel.updateViewStyle();
@@ -904,6 +917,20 @@ class _RemotePageState extends State<RemotePage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    // Build 25: quadrado embutido nao intercepta o voltar. Cada
+    // quadrado registrava WillPopScope que fechava a sessao e
+    // devolvia false: com 3 quadrados montados, voltar/abrir rota
+    // sobre a sessao ficava preso nos quadrados. So a sessao
+    // principal intercepta, igual a antes.
+    if (widget.embedded) {
+      return MultiProvider(providers: [
+        ChangeNotifierProvider.value(value: _ffi.ffiModel),
+        ChangeNotifierProvider.value(value: _ffi.imageModel),
+        ChangeNotifierProvider.value(value: _ffi.cursorModel),
+        ChangeNotifierProvider.value(value: _ffi.canvasModel),
+        ChangeNotifierProvider.value(value: _ffi.recordingModel),
+      ], child: buildBody(context));
+    }
     return WillPopScope(
         onWillPop: () async {
           clientClose(sessionId, _ffi);
