@@ -149,24 +149,45 @@ class _RawTouchGestureDetectorRegionState
   // Mesmo deslocamento das celulas (MrCursorPrefs.fingerOffset).
   Offset _cursorPosFor(Offset finger) {
     if (!isMobile) return finger;
-    final size = MediaQueryData.fromView(View.of(context)).size;
     // Build 44: perto da borda direita/de baixo o deslocamento
     // diminui ate zerar na borda — a ponta alcanca topo, cantos
     // e barra de tarefas, sem parar antes (mesma regra do quad).
-    double fade(double pos, double extent) {
-      if (extent <= 0) return 0;
-      final rest = extent - pos;
+    // Build 46 (video dele 27/12, sessao unica: "nao consegue
+    // chegar la embaixo, tinha resolvido isso, ai voltou"): a
+    // conta da 44 usava o tamanho da TELA INTEIRA, mas o dedo
+    // anda na area do corpo (sem barra de funcoes/area segura)
+    // e a imagem enquadrada nem encosta nas bordas da tela em
+    // pe. Resultado: na base da imagem o deslocamento continuava
+    // cheio (-84) e a ponta parava bem acima da barra de
+    // tarefas. Agora fade e limite sao no retangulo da IMAGEM
+    // (canvas x/y/escala, o mesmo do desenho): dedo na base da
+    // imagem = ponta na base; longe das bordas, deslocamento
+    // cheio mantem o mouse fora do dedo, como aprovado.
+    final c = ffi.canvasModel;
+    final imgW = c.getDisplayWidth() * c.scale;
+    final imgH = c.getDisplayHeight() * c.scale;
+    if (imgW <= 0 || imgH <= 0) return finger;
+    final left = c.x;
+    final top = c.y + c.getAdjustY();
+    final right = left + imgW;
+    final bottom = top + imgH;
+    double fade(double pos, double edge) {
+      final rest = edge - pos;
       if (rest >= 160) return 1;
       if (rest <= 0) return 0;
       return rest / 160;
     }
     final p = Offset(
-      finger.dx - 64 * fade(finger.dx, size.width),
-      finger.dy - 84 * fade(finger.dy, size.height),
+      finger.dx - 64 * fade(finger.dx, right),
+      finger.dy - 84 * fade(finger.dy, bottom),
     );
+    // Direita/base param meio pixel antes da borda: a borda
+    // exata cai fora do retangulo remoto (contains exclui
+    // direita/base) e o movimento/clique era recusado bem na
+    // barra de tarefas. Topo/esquerda encostam na borda.
     return Offset(
-      p.dx.clamp(0.0, size.width).toDouble(),
-      p.dy.clamp(0.0, size.height).toDouble(),
+      p.dx.clamp(left, right - 0.5).toDouble(),
+      p.dy.clamp(top, bottom - 0.5).toDouble(),
     );
   }
   Future<void> _moveCursorToFinger(Offset finger) async {
@@ -228,13 +249,12 @@ class _RawTouchGestureDetectorRegionState
       if (shouldBlockMouseModeEvent()) {
         return;
       }
-      // Build 42: toque clica ONDE O DEDO TOCOU tambem no modo
-      // mouse (antes clicava onde o cursor estava: dois toques
-      // em cima da pasta nao abriam a pasta).
-      final pos = _lastTapDownPositionForMouseMode;
-      if (pos != null) {
-        await _moveCursorToFinger(pos);
-      }
+      // Build 46 (mesma receita do quad na 45, cobrada por ele
+      // na sessao unica): no modo mouse o cursor CONTINUA onde
+      // esta e o toque clica nele; o dedo so movimenta. Quem
+      // quer clicar onde toca usa o toque direto. (A regra da
+      // 42, clicar onde o dedo tocou, segue valendo no toque
+      // direto, via onTapUp.)
       await inputModel.tap(MouseButtons.left);
     }
   }
@@ -272,11 +292,9 @@ class _RawTouchGestureDetectorRegionState
       if (shouldBlockMouseModeEvent()) {
         return;
       }
-      // Build 42: clique duplo no ponto tocado, colado.
-      final pos = _lastTapDownPositionForMouseMode;
-      if (pos != null) {
-        await _moveCursorToFinger(pos);
-      }
+      // Build 46: dois toques = clique duplo onde o MOUSE esta
+      // (levar o mouse ate a pasta e dois toques abrem), igual
+      // ao quad na 45. No toque direto segue onde tocou.
     }
     await inputModel.tap(MouseButtons.left);
     await inputModel.tap(MouseButtons.left);
@@ -450,15 +468,19 @@ class _RawTouchGestureDetectorRegionState
       }
       await _moveCursorToFinger(d.localPosition);
     } else {
-      // Build 43: modo mouse tambem nasce deslocado do dedo.
-      await _moveCursorToFinger(d.localPosition);
+      // Build 46: encostar/arrastar no modo mouse NAO pula o
+      // cursor para o dedo (era o "mouse puxado onde esta o
+      // dedo" do video da 44, ainda vivo na sessao unica). O
+      // cursor continua onde esta e anda pelo deslocamento do
+      // dedo (onOneFingerPanUpdate). So nasce no centro se
+      // ainda nao ha posicao conhecida/visivel.
       final offset = ffi.cursorModel.offset;
-      final cursorX = offset.dx;
-      final cursorY = offset.dy;
       final visible =
           ffi.cursorModel.getVisibleRect().inflate(1); // extend edges
-      final size = MediaQueryData.fromView(View.of(context)).size;
-      if (!visible.contains(Offset(cursorX, cursorY))) {
+      if (offset.dx < -9000 ||
+          offset.dy < -9000 ||
+          !visible.contains(offset)) {
+        final size = MediaQueryData.fromView(View.of(context)).size;
         await ffi.cursorModel.move(size.width / 2, size.height / 2);
       }
     }
@@ -477,6 +499,23 @@ class _RawTouchGestureDetectorRegionState
     // In relative mouse mode, send delta directly without position tracking.
     if (inputModel.relativeMouseMode.value) {
       await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
+    } else if (isMobile && ffiModel.touchMode) {
+      // Build 46: toque direto absoluto deslocado do dedo, 1:1,
+      // com o fade na imagem: arrastar ate a base/topo/cantos
+      // leva a ponta ate la (antes era so o deslocamento a
+      // partir do encostar, e a ponta parava antes da base).
+      // Arrastar direto segue sem apertar botao; selecionar so
+      // segurando parado 650 ms (build 42, intacto).
+      await _moveCursorToFinger(d.localPosition);
+    } else if (isMobile && !handleTouch) {
+      // Build 46: modo mouse relativo com o mesmo ganho do
+      // quad/DVR (2,4 + aceleracao pela velocidade do dedo):
+      // atravessa a tela e chega embaixo sem varios arrastos,
+      // e a tela acompanha o mouse na borda (updatePan).
+      final speed = d.delta.distance;
+      final gain = 2.4 + (speed > 18 ? 1.2 : (speed > 8 ? 0.6 : 0.0));
+      await ffi.cursorModel
+          .updatePan(d.delta * gain, d.localPosition, handleTouch);
     } else {
       await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
     }
@@ -554,13 +593,26 @@ class _RawTouchGestureDetectorRegionState
       // Build 44: limiar menor e _scale sempre atualizado —
       // comecar deslizando e depois pincar vira zoom sem salto,
       // e afastar volta ate o enquadramento inteiro.
-      if ((d.scale - 1).abs() < 0.02 && d.focalPointDelta.dy.abs() > 0.5) {
+      // Build 46 (video dele: "mesmo dando zoom nao vai, nao
+      // consegue chegar embaixo"): ampliado, dois dedos
+      // deslizando PASSEIAM a imagem para cima/baixo/lados ate
+      // a barra de tarefas, igual ao quad na 45. Antes era
+      // sempre rolagem, mesmo ampliado, e a base ficava fora
+      // do visivel sem caminho para descer ate ela. Sem zoom,
+      // dois dedos seguem rolagem.
+      if ((d.scale - 1).abs() < 0.02 &&
+          d.focalPointDelta.distance > 0.5) {
         _scale = d.scale;
-        _mouseScrollIntegral += d.focalPointDelta.dy / 16;
-        while (_mouseScrollIntegral.abs() >= 1) {
-          final step = _mouseScrollIntegral > 0 ? 1 : -1;
-          inputModel.scroll(step);
-          _mouseScrollIntegral -= step;
+        if (ffi.canvasModel.isMobileZoomedAboveFit) {
+          ffi.canvasModel.panX(d.focalPointDelta.dx);
+          ffi.canvasModel.panY(d.focalPointDelta.dy);
+        } else {
+          _mouseScrollIntegral += d.focalPointDelta.dy / 16;
+          while (_mouseScrollIntegral.abs() >= 1) {
+            final step = _mouseScrollIntegral > 0 ? 1 : -1;
+            inputModel.scroll(step);
+            _mouseScrollIntegral -= step;
+          }
         }
       } else {
         ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
