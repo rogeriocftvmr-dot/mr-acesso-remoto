@@ -1398,16 +1398,10 @@ class FfiModel with ChangeNotifier {
       _pi.currentDisplay = currentDisplay;
     }
 
-    // Build 24: irma de monitor fixo nao escreve o estado
-    // compartilhado de monitor do cliente — ela sobrescrevia o
-    // monitor da sessao principal e os quadrados passavam a
-    // criar/destruir textura no monitor errado.
-    if (!mrFixedDisplay) {
-      try {
-        CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
-      } catch (e) {
-        //
-      }
+    try {
+      CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
+    } catch (e) {
+      //
     }
 
     final connType = parent.target?.connType;
@@ -2005,12 +1999,6 @@ class ImageModel with ChangeNotifier {
   get useTextureRender => _useTextureRender;
 
   addCallbackOnFirstImage(Function(String) cb) => callbacksOnFirstImage.add(cb);
-
-  /// Build 24: prova de vida do caminho de textura (desktop).
-  void mrNoteTextureFrame() {
-    frameCount++;
-    lastFrameAt = DateTime.now();
-  }
 
   /// Build 31: limpa a marca de buffer não buscado no núcleo
   /// (destrava stream congelado sem reconectar).
@@ -3091,15 +3079,22 @@ class CanvasModel with ChangeNotifier {
     if (size.isEmpty) return;
     final imgW = getDisplayWidth() * _scale;
     final imgH = getDisplayHeight() * _scale;
+    // Build 46: margem extra de passeio (64 px) no eixo
+    // ampliado — descer "so um pouquinho mais" ate a base
+    // completa ficar acima da barra de funcoes flutuante e do
+    // dedo, sem parar colada no fundo da area. No contain
+    // (imagem cabendo) segue centrada, sem margem: afastar a
+    // pinca volta enquadrado inteiro, como aprovado.
+    const margin = 64.0;
     if (imgW <= size.width) {
       _x = (size.width - imgW) / 2;
     } else {
-      _x = _x.clamp(size.width - imgW, 0.0);
+      _x = _x.clamp(size.width - imgW - margin, margin);
     }
     if (imgH <= size.height) {
       _y = (size.height - imgH) / 2;
     } else {
-      _y = _y.clamp(size.height - imgH, 0.0);
+      _y = _y.clamp(size.height - imgH - margin, margin);
     }
   }
 
@@ -3135,16 +3130,28 @@ class CanvasModel with ChangeNotifier {
     if (parent.target?.imageModel.image == null) return;
     final s = _scale;
     _scale *= v;
-    final maxs = parent.target?.imageModel.maxScale ?? 1;
+    var maxs = parent.target?.imageModel.maxScale ?? 1;
     var mins = parent.target?.imageModel.minScale ?? 1;
     // Build 44: piso do zoom no celular e o contain justo,
     // mesmo se minScale (pela resolucao da imagem) for maior.
+    // Build 46: o piso e EXATAMENTE o contain (nem acima, que
+    // cortava, nem abaixo, que encolhia a tela no meio da
+    // faixa) e afastar chegando perto encaixa no contain:
+    // pinca afastando sempre volta enquadrado inteiro, sem
+    // cortar topo/base/laterais. Desktop intocado.
+    double? fit;
     if (isMobile) {
-      final fit = _currentMobileFitScale();
-      if (fit != null && fit > 0 && fit < mins) mins = fit;
+      fit = _currentMobileFitScale();
+      if (fit != null && fit > 0) {
+        mins = fit;
+        if (maxs < fit) maxs = fit;
+      }
     }
     if (_scale > maxs) _scale = maxs;
     if (_scale < mins) _scale = mins;
+    if (fit != null && fit > 0 && v < 1 && _scale < fit * 1.02) {
+      _scale = fit;
+    }
     // (focalPoint.dx - _x_1) / s1 + displayOriginX = (focalPoint.dx - _x_2) / s2 + displayOriginX
     // _x_2 = focalPoint.dx - (focalPoint.dx - _x_1) / s1 * s2
     _x = focalPoint.dx - (focalPoint.dx - _x) / s * _scale;
@@ -4739,10 +4746,6 @@ class FFI {
             return;
           }
           textureModel.setTextureType(display: display, gpuTexture: gpuTexture);
-          // Build 24: quadro de textura tambem e quadro. Sem
-          // isto frameCount/lastFrameAt nunca andavam no desktop
-          // e o vigia do pool revivia sessao viva a toa.
-          imageModel.mrNoteTextureFrame();
           onEvent2UIRgba();
         }
       }();
