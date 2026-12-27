@@ -111,11 +111,43 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     // Build 22: adota sessao aquecida do pool (pre-aquecida ao
     // abrir a sessao principal). Sem aquecida, nasce agora pelo
     // mesmo caminho, com token irmao — nunca pede aceite de novo.
-    _entry = MrSessionPool.acquire(
-      peerId: _spec.peerId,
-      displayIndex: _spec.displayIndex,
-      connToken: _siblingToken(),
-    );
+    // Build 25: adquirir a sessao nunca derruba o quad inteiro.
+    // Se o pool/nucleo falhar num quadrado, a pagina do quad abre
+    // mesmo assim (barra Tela 1/2/3 Quad Configuracoes visivel) e
+    // este quadrado tenta de novo sozinho.
+    try {
+      _entry = MrSessionPool.acquire(
+        peerId: _spec.peerId,
+        displayIndex: _spec.displayIndex,
+        connToken: _siblingToken(),
+      );
+    } catch (e, st) {
+      debugPrint('MR quad: acquire falhou no quadrado ${widget.index}: $e\n$st');
+      _entry = null;
+      _status.value = DvrCellStatus.connecting;
+      _refreshTimer = Timer(const Duration(seconds: 2), () {
+        if (!mounted || _entry != null) return;
+        try {
+          _entry = MrSessionPool.acquire(
+            peerId: _spec.peerId,
+            displayIndex: _spec.displayIndex,
+            connToken: _siblingToken(),
+          );
+          _status.value = _entry!.status.value;
+          _entryWorker = ever<DvrCellStatus>(_entry!.status, (st) {
+            if (!mounted) return;
+            if (_entry!.everHadImage) _everHadImage = true;
+            _status.value = st;
+            WidgetsBinding.instance.addPostFrameCallback((_) => _bindFfi());
+            setState(() {});
+          });
+          setState(() {});
+        } catch (e) {
+          debugPrint('MR quad: acquire de novo falhou: $e');
+        }
+      });
+      return;
+    }
     // Estado real da sessao adotada ja na abertura: com imagem
     // entra conectado, sem passar por Conectando.
     _status.value = _entry!.status.value;
@@ -533,7 +565,18 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _bindFfi());
     final entryFfi = _entry?.ffi;
     if (entryFfi == null) {
-      return const ColoredBox(color: MyTheme.hudPanel);
+      // Build 25: sem sessao ainda, quadrado mostra espera — a
+      // pagina do quad e a barra continuam abertas.
+      return const ColoredBox(
+        color: MyTheme.hudPanel,
+        child: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            CircularProgressIndicator(color: MyTheme.hudCyan),
+            SizedBox(height: 10),
+            Text('Conectando…', style: TextStyle(color: Colors.white)),
+          ]),
+        ),
+      );
     }
     return desktop_remote.RemotePage(
       // Chave por sessao: FFI novo do pool remonta a pagina com a
