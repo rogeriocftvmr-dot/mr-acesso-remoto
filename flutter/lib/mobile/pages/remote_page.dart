@@ -97,6 +97,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
+  // Build 46 (mesma receita do quad na 45): a barra de funcoes
+  // nao rouba mais altura da imagem na sessao unica. Ela flutua
+  // por cima do fundo HUD e recolhe sozinha depois de 5 s sem
+  // uso; a setinha (FAB) traz de volta. Antes ela ocupava a
+  // faixa de baixo inteira (bottomNavigationBar): imagem menor
+  // e base da tela do cliente dificil de alcancar.
+  Timer? _barTimer;
+  void _armBarTimer() {
+    _barTimer?.cancel();
+    _barTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted &&
+          !_showGestureHelp &&
+          !(keyboardVisibilityController.isVisible && _showEdit)) {
+        setState(() => _showBar = false);
+      }
+    });
+  }
   String _value = '';
   Orientation? _currentOrientation;
   // Build 31: última área medida entregue ao canvas; evita agendar
@@ -158,6 +175,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       gFFI.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
     });
+    _armBarTimer();
     WakelockManager.enable(_uniqueKey);
     MrKeepalive.acquire(peerId: widget.id);
     MrUpdateService.sessionStarted();
@@ -227,6 +245,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _barTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -590,26 +609,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         _showGestureHelp = false;
                       } else {
                         _showBar = !_showBar;
+                        if (_showBar) {
+                          _armBarTimer();
+                        } else {
+                          _barTimer?.cancel();
+                        }
                       }
                     });
                   }),
-          bottomNavigationBar: Obx(() => Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  gFFI.ffiModel.pi.isSet.isTrue &&
-                          gFFI.ffiModel.waitForFirstImage.isTrue
-                      ? emptyOverlay(MyTheme.canvasColor)
-                      : () {
-                          gFFI.ffiModel.tryShowAndroidActionsOverlay();
-                          return Offstage();
-                        }(),
-                  _bottomWidget(),
-                  gFFI.ffiModel.pi.isSet.isFalse
-                      ? emptyOverlay(MyTheme.canvasColor)
-                      : Offstage(),
-                ],
-              )),
-          body: Obx(
+          // Build 46: sem bottomNavigationBar roubando altura;
+          // barra/ajuda e veus de espera entram como camadas no
+          // Stack do corpo, por cima da imagem enquadrada.
+          body: Stack(children: [
+            Obx(
             () => getRawPointerAndKeyBody(Overlay(
               initialEntries: [
                 OverlayEntry(builder: (context) {
@@ -665,7 +677,33 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 })
               ],
             )),
-          )),
+            Obx(() => Stack(
+                  alignment: Alignment.bottomCenter,
+                  children: [
+                    gFFI.ffiModel.pi.isSet.isTrue &&
+                            gFFI.ffiModel.waitForFirstImage.isTrue
+                        ? Positioned.fill(
+                            child: emptyOverlay(MyTheme.canvasColor))
+                        : () {
+                            gFFI.ffiModel.tryShowAndroidActionsOverlay();
+                            return Offstage();
+                          }(),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: _bottomWidget(),
+                      ),
+                    ),
+                    gFFI.ffiModel.pi.isSet.isFalse
+                        ? Positioned.fill(
+                            child: emptyOverlay(MyTheme.canvasColor))
+                        : Offstage(),
+                  ],
+                )),
+          ])),
     );
   }
 
@@ -766,8 +804,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                     ? Icons.touch_app
                                     : Icons.mouse),
                                 tooltip: gFFI.ffiModel.touchMode
-                                    ? 'Toque direto — tocar para usar o mouse'
-                                    : 'Mouse — tocar para usar toque direto',
+                                    ? 'Toque direto (clica onde toca) — tocar para usar o mouse (cursor fica e o dedo movimenta)'
+                                    : 'Mouse (cursor fica e o dedo movimenta) — tocar para usar toque direto (clica onde toca)',
                                 onPressed: () => setState(() {
                                   gFFI.ffiModel.toggleTouchMode();
                                   bind.mainSetLocalOption(
@@ -840,7 +878,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
                     ? null
                     : () {
-                        setState(() => _showBar = !_showBar);
+                        _barTimer?.cancel();
+                        setState(() => _showBar = false);
                       },
               )),
         ],
@@ -1644,19 +1683,14 @@ class _MrFallbackCursorPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final h = height.clamp(8.0, 29.0).toDouble();
     final w = h * 17 / 26;
-    // Build 43: corpo da seta acima/esquerda, linha fina ate
-    // o ponto exato (ponta); cursor deslocado do dedo.
-    final o = Offset(tip.dx - w * 0.55, tip.dy - h * 1.35);
-    canvas.drawLine(o, tip,
-        Paint()..strokeWidth = 1.2..color = MyTheme.hudCyan.withOpacity(0.8));
     final path = Path()
-      ..moveTo(o.dx, o.dy)
-      ..lineTo(tip.dx, o.dy + h)
-      ..lineTo(o.dx + w * 0.42, o.dy + h * 0.72)
-      ..lineTo(o.dx + w * 0.62, o.dy + h * 1.02)
-      ..lineTo(o.dx + w * 0.82, o.dy + h * 0.92)
-      ..lineTo(o.dx + w * 0.60, o.dy + h * 0.64)
-      ..lineTo(o.dx + w, o.dy + h * 0.64)
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(tip.dx, tip.dy + h)
+      ..lineTo(tip.dx + w * 0.42, tip.dy + h * 0.72)
+      ..lineTo(tip.dx + w * 0.62, tip.dy + h * 1.02)
+      ..lineTo(tip.dx + w * 0.82, tip.dy + h * 0.92)
+      ..lineTo(tip.dx + w * 0.60, tip.dy + h * 0.64)
+      ..lineTo(tip.dx + w, tip.dy + h * 0.64)
       ..close();
     // Build 31: halo sem blur (custo por movimento do cursor).
     canvas.drawPath(
