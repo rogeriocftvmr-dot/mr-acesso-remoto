@@ -188,6 +188,7 @@ class MrWarmSession {
       waitText.value = null;
       status.value = DvrCellStatus.connected;
       _attempts = 0;
+      _progressExtensions = 0;
       _retryTimer?.cancel();
       _progressTimer?.cancel();
       _refreshTimer?.cancel();
@@ -211,7 +212,10 @@ class MrWarmSession {
       if (!_closed && _ffi == ffi) _requestDisplay(ffi);
     });
     if (ffi.ffiModel.pi.isSet.value) _onPeerInfo(ffi);
-    ffi.start(peerId, connToken: connToken);
+    // Build 24: nasce ja no monitor dela. Sem display, o start
+    // criava textura so do monitor 0 no desktop e a irma dos
+    // monitores 2/3 nunca tinha onde pintar o quadro.
+    ffi.start(peerId, connToken: connToken, display: displayIndex);
     // Build 31 (integração): irmã nasce equilibrada com teto de
     // 24 fps (src/client.rs), nunca em qualidade baixa — baixa
     // envenenava o QoS global do host (ver setQuality). Nenhum
@@ -361,13 +365,18 @@ class MrWarmSession {
   /// a primeira tentativa volta em 400 ms; o caminho rápido do núcleo
   /// (rota conhecida da principal) faz o resto.
   bool _autoRetry() {
-    if (_closed || _attempts >= 6) return false;
+    // Build 24: sessao adotada (quadrado na frente dele, sessao
+    // principal viva) nunca desiste nem vira aviso manual:
+    // continua tentando sozinha com espera limitada. Sem
+    // adotante mantem o teto de 6 e expira, sem gastar relay.
+    if (_closed || (_attempts >= 6 && _adopters == 0)) return false;
     _attempts++;
-    waitText.value = 'Reconectando sozinho… tentativa $_attempts de 6';
+    waitText.value = 'Reconectando sozinho…';
     status.value = DvrCellStatus.connecting;
     _progressTimer?.cancel();
     _retryTimer?.cancel();
-    final esperaMs = [400, 1000, 2000, 3000, 5000, 8000][_attempts - 1];
+    final esperaMs =
+        [400, 1000, 2000, 3000, 5000, 8000][(_attempts - 1).clamp(0, 5)];
     _retryTimer = Timer(Duration(milliseconds: esperaMs), () {
       if (_closed) return;
       _stopFfi();
@@ -380,16 +389,30 @@ class MrWarmSession {
   /// Vigia curto: 15 s sem imagem é sessão morta no caminho novo
   /// (rendezvous + punch/relay + login cabem em poucos segundos).
   /// Senha e código de verificação desligam o vigia (esperam gente).
+  int _progressExtensions = 0;
+
   void _armProgressTimer(FFI ffi) {
     _progressTimer?.cancel();
-    // Build 23 (Windows): notebook e rapido e a rota ja e
-    // conhecida da principal; 15 s em Conectando e tempo demais
-    // na frente dele. Desktop tenta de novo com 7 s. Celular
-    // mantem 15 s (build 43 aprovada nao muda).
-    _progressTimer =
-        Timer(Duration(seconds: _isDesktop ? 7 : 15), () {
+    // Build 24: 7 s no desktop (build 23) matava a tentativa
+    // antes da imagem: so o orcamento de relay do nucleo e 7 s,
+    // fora rendezvous, login e primeiro quadro. A sessao era
+    // fechada e reaberta 6 vezes sem nunca pousar — quadrado
+    // preto com o PC ligado, enquanto o celular (15 s) funciona.
+    // Volta a 15 s nos dois, e quem ja passou do login (peer
+    // info chegou) nao e morto: pede quadro completo e ganha
+    // mais tempo, porque a sessao esta autorizada e viva.
+    _progressTimer = Timer(const Duration(seconds: 15), () {
       if (_closed || _ffi != ffi) return;
-      if (status.value == DvrCellStatus.connecting && !_autoRetry()) {
+      if (status.value != DvrCellStatus.connecting) return;
+      if (ffi.ffiModel.pi.isSet.value && _progressExtensions < 2) {
+        _progressExtensions++;
+        debugPrint(
+            'MR pool: login feito sem imagem, estendendo $peerId monitor ${displayIndex + 1}');
+        requestRefresh();
+        _armProgressTimer(ffi);
+        return;
+      }
+      if (!_autoRetry()) {
         status.value = DvrCellStatus.noProgress;
         if (_adopters == 0) _armExpiry(const Duration(seconds: 60));
       }
