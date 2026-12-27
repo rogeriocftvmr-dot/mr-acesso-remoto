@@ -228,6 +228,11 @@ class _RemotePageState extends State<RemotePage>
     } else {
       // Adotada do pool: imagem ja viva, so pede quadro completo
       // ja e reenquadra na area do quadrado.
+      // Build 24: a textura e do monitor DESTE quadrado. Sem isto
+      // a sessao adotada (que nao passa pelo start) ficava com a
+      // textura do monitor 0 e o quadrado dos monitores 2/3 preto.
+      _ffi.textureModel
+          .updateCurrentDisplay(widget.display ?? _ffi.ffiModel.pi.currentDisplay);
       bind.sessionRefresh(
           sessionId: _ffi.sessionId, display: widget.display ?? 0);
       _ffi.canvasModel.updateViewStyle();
@@ -723,7 +728,13 @@ class _RemotePageState extends State<RemotePage>
     // Clear callback reference to prevent memory leaks and stale references
     _ffi.inputModel.onRelativeMouseModeDisabled = null;
     // Relative mouse mode cleanup is centralized in FFI.close(closeSession: ...).
-    _ffi.textureModel.onRemotePageDispose(closeSession);
+    // Build 24: adotada do pool NAO destroi a textura. Destruir
+    // aqui deixava o objeto morto no mapa da sessao e reabrir o
+    // quad nunca recriava a textura (containsKey) — preto para
+    // sempre. A textura vive com a sessao no pool.
+    if (widget.existingFfi == null) {
+      _ffi.textureModel.onRemotePageDispose(closeSession);
+    }
     if (closeSession && !isMacOS) {
       // ensure we leave this session, this is a double check
       // enterOrLeave() is already called previously in _releaseMacOSRemoteInput() for macOS.
@@ -1036,7 +1047,18 @@ class _RemotePageState extends State<RemotePage>
               () => _ffi.ffiModel.pi.isSet.isFalse
                   ? Container(color: Colors.transparent)
                   : Obx(() {
-                      _ffi.textureModel.updateCurrentDisplay(peerDisplay.value);
+                      // Build 24: quadrado embutido usa o monitor
+                      // DELE, nunca o estado compartilhado do
+                      // cliente (que e o monitor da sessao
+                      // principal). updateCurrentDisplay com o
+                      // monitor da principal DESTRUIA a textura
+                      // deste quadrado a cada build: quadro preto,
+                      // sem evento de textura, sem primeira imagem,
+                      // ate o vigia matar a sessao. No celular nao
+                      // ha textura (rgba direto) e o quad funciona.
+                      _ffi.textureModel.updateCurrentDisplay(widget.embedded
+                          ? (widget.display ?? _ffi.ffiModel.pi.currentDisplay)
+                          : peerDisplay.value);
                       return ImagePaint(
                         id: widget.id,
                         zoomCursor: _zoomCursor,
