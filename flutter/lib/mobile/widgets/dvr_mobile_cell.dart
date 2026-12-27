@@ -748,8 +748,16 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     if (remote == null || _bodySize.isEmpty) return Offset.zero;
     final fit = _fitRectSize(_bodySize, remote);
     if (fit == null) return Offset.zero;
-    final maxDx = ((fit.width - _bodySize.width) / 2).clamp(0.0, double.infinity);
-    final maxDy = ((fit.height - _bodySize.height) / 2).clamp(0.0, double.infinity);
+    // Build 46 (video dele no quad tela grande: "ate foi mais
+    // embaixo mas tinha que descer so um pouquinho mais"):
+    // margem extra de 64 px no passeio da tela grande, para a
+    // base completa subir acima da barra flutuante/dedo. Na
+    // grade (nao focado) nada muda: grade aprovada intocada.
+    final margin = _focused ? 64.0 : 0.0;
+    final maxDx = ((fit.width - _bodySize.width) / 2).clamp(0.0, double.infinity) +
+        (fit.width > _bodySize.width ? margin : 0.0);
+    final maxDy = ((fit.height - _bodySize.height) / 2).clamp(0.0, double.infinity) +
+        (fit.height > _bodySize.height ? margin : 0.0);
     return Offset(pan.dx.clamp(-maxDx, maxDx).toDouble(),
         pan.dy.clamp(-maxDy, maxDy).toDouble());
   }
@@ -778,8 +786,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     if (dx == 0 && dy == 0) return;
     // Pan limitado ao excesso da imagem (cover/zoom): nunca
     // mostra vazio alem da tela do cliente.
-    final maxDx = math.max(0.0, (fit.width - _bodySize.width) / 2);
-    final maxDy = math.max(0.0, (fit.height - _bodySize.height) / 2);
+    // Build 46: mesma margem extra do _clampPan, para a tela
+    // acompanhar o mouse ate a base completa na tela grande.
+    final margin = _focused ? 64.0 : 0.0;
+    final maxDx = math.max(0.0, (fit.width - _bodySize.width) / 2) +
+        (fit.width > _bodySize.width ? margin : 0.0);
+    final maxDy = math.max(0.0, (fit.height - _bodySize.height) / 2) +
+        (fit.height > _bodySize.height ? margin : 0.0);
     final next = Offset(
       (_pan.dx + dx).clamp(-maxDx, maxDx).toDouble(),
       (_pan.dy + dy).clamp(-maxDy, maxDy).toDouble(),
