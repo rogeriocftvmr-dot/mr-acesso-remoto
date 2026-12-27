@@ -83,10 +83,20 @@ class _QuadPageState extends State<QuadPage> {
   /// (teclado, mouse, esvaziar) agir no selecionado/tela cheia.
   final Map<int, QuadCellActions> _cellActions = {};
 
-  /// Barra de funções visível por padrão, igual à sessão única;
-  /// recolher é escolha do técnico (botão de seta), nunca some
-  /// sozinha.
+  /// Build 45 (video dele 27/12): a barra de funcoes nao rouba
+  /// mais altura da imagem. Ela flutua POR CIMA do fundo HUD,
+  /// translucida, e recolhe sozinha depois de 5 s sem uso; a
+  /// setinha transparente traz de volta. Antes ela ocupava a
+  /// faixa de baixo inteira e a tela do cliente nascia pequena
+  /// no meio, com faixas escuras grandes dos lados.
   bool _showBar = true;
+  Timer? _barTimer;
+  void _armBarTimer() {
+    _barTimer?.cancel();
+    _barTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _showBar = false);
+    });
+  }
 
   GlobalKey _keyFor(int index, QuadSlotSpec spec) {
     final id =
@@ -103,6 +113,10 @@ class _QuadPageState extends State<QuadPage> {
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
     ]);
+    // Build 45: tela cheia de verdade no quad (sem barra de
+    // status roubando altura); volta ao normal no dispose.
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _armBarTimer();
     _model.fillFromCurrentPeer(
       peerId: widget.peerId,
       peerName: widget.peerName,
@@ -125,6 +139,9 @@ class _QuadPageState extends State<QuadPage> {
   void dispose() {
     // Build 29: volta ao normal — orientação livre, como estava
     // antes de abrir o quad.
+    _barTimer?.cancel();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+        overlays: SystemUiOverlay.values);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     // Build 28: fechar o quad cancela transferências, fecha as
     // sessões auxiliares e apaga a cópia temporária deste aparelho.
@@ -170,14 +187,22 @@ class _QuadPageState extends State<QuadPage> {
                 backgroundColor: Colors.transparent,
                 elevation: 0,
                 tooltip: 'Mostrar barra de funções',
-                onPressed: () => setState(() => _showBar = true),
+                onPressed: () {
+                  setState(() => _showBar = true);
+                  _armBarTimer();
+                },
                 child: const Icon(Icons.expand_less,
                     color: Colors.white70,
                     shadows: [Shadow(color: Colors.black87, blurRadius: 4)]),
               ),
-        bottomNavigationBar: _showBar ? _buildFunctionBar() : null,
-        body: SafeArea(
-          child: Column(
+        // Build 45: sem bottomNavigationBar roubando altura; a
+        // barra entra como camada no Stack do corpo, por cima.
+        body: Stack(
+          children: [
+            SafeArea(
+              top: false,
+              bottom: false,
+              child: Column(
             children: [
               // Build 28: faixa do copiado (some quando não há cópia).
               const MrQuadClipboardBar(),
@@ -213,8 +238,25 @@ class _QuadPageState extends State<QuadPage> {
                   );
                 }),
               ),
-            ],
-          ),
+                ],
+              ),
+            ),
+            // Build 45: barra flutuando por cima do fundo, sem
+            // encolher a imagem; recolhe sozinha em 5 s.
+            if (_showBar)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Material(
+                  color: Colors.transparent,
+                  child: Opacity(
+                    opacity: 0.92,
+                    child: _buildFunctionBar(),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -404,7 +446,10 @@ class _QuadPageState extends State<QuadPage> {
                 ),
               ),
               _barButton(Icons.expand_more, 'Recolher barra',
-                  () => setState(() => _showBar = false)),
+                  () {
+                    _barTimer?.cancel();
+                    setState(() => _showBar = false);
+                  }),
             ],
           );
         }),
@@ -433,12 +478,12 @@ class _QuadPageState extends State<QuadPage> {
                   color: MyTheme.hudCyan),
               title: Text(
                   actions.isMouseMode()
-                      ? 'Usar toque direto'
-                      : 'Usar mouse (arrastar movimenta o cursor)',
+                      ? 'Usar toque direto (clica onde toca)'
+                      : 'Usar mouse (cursor fica e o dedo movimenta)',
                   style: const TextStyle(color: Colors.white)),
               subtitle: Text(
                   actions.isMouseMode()
-                      ? 'Agora: arrastar movimenta o cursor sem selecionar, toque clica onde tocou, dois toques abrem a pasta'
+                      ? 'Agora: o mouse fica onde está e arrastar movimenta ele, toque clica onde o mouse está, dois toques abrem'
                       : 'Agora: o dedo clica e arrasta onde toca',
                   style: const TextStyle(color: Colors.white54)),
               onTap: () {
@@ -449,7 +494,7 @@ class _QuadPageState extends State<QuadPage> {
             ListTile(
               leading: Icon(actions.isFollowScreen() ? Icons.center_focus_strong : Icons.center_focus_weak, color: Colors.white70),
               title: Text(actions.isFollowScreen() ? 'Tela acompanha o mouse (ligado)' : 'Tela fixa (mouse anda sozinho)', style: const TextStyle(color: Colors.white)),
-              subtitle: const Text('Toque para trocar: acompanhar ou ficar fixa', style: TextStyle(color: Colors.white54)),
+              subtitle: const Text('Ampliado: dois dedos deslizando passeiam a tela; pinça afasta e volta enquadrado', style: TextStyle(color: Colors.white54)),
               onTap: () { actions.toggleFollowScreen(); Navigator.of(sheetContext).pop(); },
             ),
             ListTile(
