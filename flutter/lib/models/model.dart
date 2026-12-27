@@ -1398,10 +1398,16 @@ class FfiModel with ChangeNotifier {
       _pi.currentDisplay = currentDisplay;
     }
 
-    try {
-      CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
-    } catch (e) {
-      //
+    // Build 24: irma de monitor fixo nao escreve o estado
+    // compartilhado de monitor do cliente — ela sobrescrevia o
+    // monitor da sessao principal e os quadrados passavam a
+    // criar/destruir textura no monitor errado.
+    if (!mrFixedDisplay) {
+      try {
+        CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
+      } catch (e) {
+        //
+      }
     }
 
     final connType = parent.target?.connType;
@@ -1999,6 +2005,12 @@ class ImageModel with ChangeNotifier {
   get useTextureRender => _useTextureRender;
 
   addCallbackOnFirstImage(Function(String) cb) => callbacksOnFirstImage.add(cb);
+
+  /// Build 24: prova de vida do caminho de textura (desktop).
+  void mrNoteTextureFrame() {
+    frameCount++;
+    lastFrameAt = DateTime.now();
+  }
 
   /// Build 31: limpa a marca de buffer não buscado no núcleo
   /// (destrava stream congelado sem reconectar).
@@ -4727,6 +4739,10 @@ class FFI {
             return;
           }
           textureModel.setTextureType(display: display, gpuTexture: gpuTexture);
+          // Build 24: quadro de textura tambem e quadro. Sem
+          // isto frameCount/lastFrameAt nunca andavam no desktop
+          // e o vigia do pool revivia sessao viva a toa.
+          imageModel.mrNoteTextureFrame();
           onEvent2UIRgba();
         }
       }();
