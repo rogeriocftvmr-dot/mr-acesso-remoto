@@ -467,9 +467,11 @@ class _QuadPageState extends State<QuadPage> {
     }
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: MyTheme.hudPanel,
       builder: (sheetContext) => SafeArea(
-        child: Column(
+        child: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
@@ -497,15 +499,39 @@ class _QuadPageState extends State<QuadPage> {
               subtitle: const Text('Ampliado: dois dedos deslizando passeiam a tela; pinça afasta e volta enquadrado', style: TextStyle(color: Colors.white54)),
               onTap: () { actions.toggleFollowScreen(); Navigator.of(sheetContext).pop(); },
             ),
-            ListTile(
-              leading: const Icon(Icons.zoom_in, color: Colors.white70),
-              title: const Text('Mouse maior', style: TextStyle(color: Colors.white)),
-              onTap: () { MrCursorPrefs.bigger(); showToast('Mouse maior'); },
-            ),
-            ListTile(
-              leading: const Icon(Icons.zoom_out, color: Colors.white70),
-              title: const Text('Mouse menor', style: TextStyle(color: Colors.white)),
-              onTap: () { MrCursorPrefs.smaller(); showToast('Mouse menor'); },
+            // Build 48 (video dele 28/12): maior e menor LADO A
+            // LADO na mesma linha. Antes eram duas linhas e a
+            // folha cortava embaixo do 'Mouse maior' -- o menor
+            // existia mas nao aparecia ("tem que ter a parte de
+            // ficar menor tambem, nao so maior; tem espaco").
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.zoom_out, color: Colors.white70),
+                      label: const Text('Mouse menor',
+                          style: TextStyle(color: Colors.white)),
+                      onPressed: () {
+                        MrCursorPrefs.smaller();
+                        showToast('Mouse menor');
+                      },
+                    ),
+                  ),
+                  Expanded(
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.zoom_in, color: Colors.white70),
+                      label: const Text('Mouse maior',
+                          style: TextStyle(color: Colors.white)),
+                      onPressed: () {
+                        MrCursorPrefs.bigger();
+                        showToast('Mouse maior');
+                      },
+                    ),
+                  ),
+                ],
+              ),
             ),
             ListTile(
               leading: const Icon(Icons.mouse, color: Colors.white70),
@@ -546,6 +572,7 @@ class _QuadPageState extends State<QuadPage> {
               },
             ),
           ],
+          ),
         ),
       ),
     );
@@ -557,9 +584,11 @@ class _QuadPageState extends State<QuadPage> {
     final focused = _model.focusedIndex.value == index;
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: MyTheme.hudPanel,
       builder: (sheetContext) => SafeArea(
-        child: Column(
+        child: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
@@ -613,15 +642,39 @@ class _QuadPageState extends State<QuadPage> {
             // Build 42: Mouse maior/menor TAMBEM no menu
             // principal (era so no menu do mouse e ele nao
             // achava). Funciona na hora e guarda no aparelho.
-            ListTile(
-              leading: const Icon(Icons.zoom_in, color: Colors.white70),
-              title: const Text('Mouse maior', style: TextStyle(color: Colors.white)),
-              onTap: () { MrCursorPrefs.bigger(); showToast('Mouse maior'); },
-            ),
-            ListTile(
-              leading: const Icon(Icons.zoom_out, color: Colors.white70),
-              title: const Text('Mouse menor', style: TextStyle(color: Colors.white)),
-              onTap: () { MrCursorPrefs.smaller(); showToast('Mouse menor'); },
+            // Build 48 (video dele 28/12): maior e menor LADO A
+            // LADO na mesma linha. Antes eram duas linhas e a
+            // folha cortava embaixo do 'Mouse maior' -- o menor
+            // existia mas nao aparecia ("tem que ter a parte de
+            // ficar menor tambem, nao so maior; tem espaco").
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.zoom_out, color: Colors.white70),
+                      label: const Text('Mouse menor',
+                          style: TextStyle(color: Colors.white)),
+                      onPressed: () {
+                        MrCursorPrefs.smaller();
+                        showToast('Mouse menor');
+                      },
+                    ),
+                  ),
+                  Expanded(
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.zoom_in, color: Colors.white70),
+                      label: const Text('Mouse maior',
+                          style: TextStyle(color: Colors.white)),
+                      onPressed: () {
+                        MrCursorPrefs.bigger();
+                        showToast('Mouse maior');
+                      },
+                    ),
+                  ),
+                ],
+              ),
             ),
             ListTile(
               leading: const Icon(Icons.close, color: Colors.white70),
@@ -633,6 +686,7 @@ class _QuadPageState extends State<QuadPage> {
               },
             ),
           ],
+          ),
         ),
       ),
     );
