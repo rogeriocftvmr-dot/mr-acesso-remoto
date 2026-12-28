@@ -514,12 +514,14 @@ class _RawTouchGestureDetectorRegionState
       // cursor continua onde esta e anda pelo deslocamento do
       // dedo (onOneFingerPanUpdate). So nasce no centro se
       // ainda nao ha posicao conhecida/visivel.
+      // Build 48 (video dele 28/12: apertar de novo o mouse
+      // voltava para outro canto): posicao conhecida NUNCA
+      // pula, nem se estiver fora do retangulo visivel no
+      // zoom — arrastar anda relativo de onde ela esta e a
+      // tela acompanha. So sem posicao nenhuma (cliente nunca
+      // reportou) nasce no centro, onde a seta ja e desenhada.
       final offset = ffi.cursorModel.offset;
-      final visible =
-          ffi.cursorModel.getVisibleRect().inflate(1); // extend edges
-      if (offset.dx < -9000 ||
-          offset.dy < -9000 ||
-          !visible.contains(offset)) {
+      if (offset.dx < -9000 || offset.dy < -9000) {
         final size = MediaQueryData.fromView(View.of(context)).size;
         await ffi.cursorModel.move(size.width / 2, size.height / 2);
       }
