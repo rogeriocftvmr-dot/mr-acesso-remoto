@@ -174,11 +174,26 @@ class MrWarmSession {
       if (count != _lastFrameCount) {
         _lastFrameCount = count;
         _lastFrameAt = ffi.imageModel.lastFrameAt ?? DateTime.now();
+        // Build 26: quadro chegou (rgba no celular, textura no
+        // desktop) e o status ainda dizia conectando: o veu
+        // opaco do quadrado escondia a telinha viva. Quadro e
+        // prova de imagem, igual a primeira imagem.
+        if (count > 0 && status.value == DvrCellStatus.connecting) {
+          everHadImage = true;
+          firstImageAt ??= DateTime.now();
+          waitText.value = null;
+          status.value = DvrCellStatus.connected;
+          _attempts = 0;
+          _progressTimer?.cancel();
+        }
       }
     };
     ffi.imageModel.addListener(_frameListener!);
     ffi.ffiModel.mrCellMsgBoxHandler = _handleMsgBox;
     ffi.ffiModel.mrFixedDisplay = true;
+    // Build 26: monitor fixo conhecido desde o nascimento, para
+    // o peer_info nao deixar a irma no monitor da principal.
+    ffi.ffiModel.mrFixedDisplayIndex = displayIndex;
     ffi.ffiModel.updateEventListener(ffi.sessionId, peerId);
     ffi.imageModel.addCallbackOnFirstImage((String id) {
       if (_closed || _ffi != ffi) return;
@@ -299,6 +314,15 @@ class MrWarmSession {
       return true;
     }
     if (text == 'Waiting for image...' || type == 'success') {
+      // Build 26: consumir o success sem mostrar dialogo tambem
+      // consumia o rearme do aviso de primeira imagem no nucleo
+      // (notify_render_type so avisa uma vez). Sem rearme, o
+      // evento de textura nunca voltava e o quadrado desktop
+      // ficava em Conectando com a imagem viva embaixo do veu.
+      final ffi = _ffi;
+      if (ffi != null) {
+        bind.sessionOnWaitingForImageDialogShow(sessionId: ffi.sessionId);
+      }
       return true;
     }
     if (type.contains('error') ||
@@ -456,6 +480,30 @@ class MrWarmSession {
   void _adopt() {
     _adopters++;
     _expiryTimer?.cancel();
+    // Build 26 (desktop): adotar garante textura viva do monitor
+    // deste quadrado, tamanho registrado no nucleo (quadro com
+    // tamanho diferente e descartado la) e quadro completo ja.
+    // No celular nao ha textura e nada muda.
+    final ffiAdotada = _ffi;
+    if (_isDesktop && ffiAdotada != null && !_closed) {
+      try {
+        ffiAdotada.textureModel.mrEnsureTexture(displayIndex);
+        final displays = ffiAdotada.ffiModel.pi.displays;
+        if (displayIndex < displays.length) {
+          bind.sessionSetSize(
+            sessionId: ffiAdotada.sessionId,
+            display: displayIndex,
+            width: displays[displayIndex].width,
+            height: displays[displayIndex].height,
+          );
+        }
+        bind.sessionOnWaitingForImageDialogShow(
+            sessionId: ffiAdotada.sessionId);
+      } catch (e) {
+        debugPrint('MR pool: textura ao adotar falhou: $e');
+      }
+      requestRefresh();
+    }
     // Build 34: adotada volta para o ritmo de grade (100 ms)
     // até a célula mandar o modo dela com setPerfMode — quem
     // abre em tela grande/foco avisa e ganha ritmo cheio.
