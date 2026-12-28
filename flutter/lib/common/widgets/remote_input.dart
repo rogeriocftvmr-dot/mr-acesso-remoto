@@ -113,6 +113,23 @@ class _RawTouchGestureDetectorRegionState
   // segurando parado antes de mexer.
   DateTime? _tapDownAt;
   bool _touchDragPressed = false;
+  // Build 47 (video dele 27/12, mesma regra do quad/DVR na
+  // sessao unica): segurar parado ARMA o direito e ele so sai
+  // ao SOLTAR parado (menu de copiar exato na setinha); se
+  // arrastar depois de segurar, cancela o direito e vira
+  // selecionar/arrastar pasta com o esquerdo apertado — tambem
+  // no modo mouse, onde selecionar exigia gesto escondido
+  // (dois toques segurando) e o segurar virava direito em
+  // 500 ms antes de dar tempo de selecionar.
+  bool _rightArmed = false;
+  bool _mouseDragPressed = false;
+  // Build 47: botao exato na setinha = sincronizar a posicao
+  // (esperando chegar) antes de apertar/soltar, porque o
+  // clique do nucleo vai sem posicao.
+  Future<void> _tapExactAtCursor(MouseButtons button) async {
+    await ffi.cursorModel.syncCursorPosition();
+    await inputModel.tap(button);
+  }
   // Cache global position for onTap (which lacks position info).
   Offset? _lastTapDownGlobalPosition;
 
@@ -255,7 +272,8 @@ class _RawTouchGestureDetectorRegionState
       // quer clicar onde toca usa o toque direto. (A regra da
       // 42, clicar onde o dedo tocou, segue valendo no toque
       // direto, via onTapUp.)
-      await inputModel.tap(MouseButtons.left);
+      // Build 47: esquerdo exato onde a setinha esta.
+      await _tapExactAtCursor(MouseButtons.left);
     }
   }
 
@@ -296,6 +314,8 @@ class _RawTouchGestureDetectorRegionState
       // (levar o mouse ate a pasta e dois toques abrem), igual
       // ao quad na 45. No toque direto segue onde tocou.
     }
+    // Build 47: dois cliques colados e exatos na setinha.
+    await ffi.cursorModel.syncCursorPosition();
     await inputModel.tap(MouseButtons.left);
     await inputModel.tap(MouseButtons.left);
   }
@@ -325,7 +345,17 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (handleTouch) {
+    if (_rightArmed && !_touchDragPressed && !_mouseDragPressed) {
+      _rightArmed = false;
+      if (handleTouch) {
+        await _moveCursorToFinger(_cacheLongPressPosition);
+      }
+      // Build 47: direito exato na setinha, abre o menu.
+      await _tapExactAtCursor(MouseButtons.right);
+      return;
+    }
+    _rightArmed = false;
+    if (handleTouch && ffiModel.isPeerMobile) {
       await inputModel.tapUp(MouseButtons.left);
     }
   }
@@ -347,7 +377,9 @@ class _RawTouchGestureDetectorRegionState
           return;
         }
       }
-      await inputModel.tap(MouseButtons.right);
+      // Build 47: so arma; soltar parado dispara o direito
+      // exato (onLongPressUp), arrastar vira selecionar.
+      _rightArmed = true;
     } else {
       // It's better to send a message to tell the controlled device that the long press event is triggered.
       // We're now using a `TimerTask` in `InputService.kt` to decide whether to trigger the long press event.
@@ -388,7 +420,7 @@ class _RawTouchGestureDetectorRegionState
     final isDesktopInRemoteRect = (isDesktop || isWebDesktop) &&
         ffi.cursorModel.isInRemoteRect(_doubleFinerTapPosition);
     if (isMobileMouseMode || isDesktopInRemoteRect) {
-      await inputModel.tap(MouseButtons.right);
+      await _tapExactAtCursor(MouseButtons.right);
     }
   }
 
@@ -399,6 +431,7 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
+      await ffi.cursorModel.syncCursorPosition();
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
@@ -464,6 +497,13 @@ class _RawTouchGestureDetectorRegionState
           DateTime.now().difference(_tapDownAt!) >=
               const Duration(milliseconds: 650);
       if (_touchDragPressed && !inputModel.relativeMouseMode.value) {
+        // Build 47: arrastou depois de segurar = selecionar;
+        // direito armado cancela e o esquerdo aperta exato
+        // onde a setinha esta (posicao do encostar deslocada).
+        _rightArmed = false;
+        await _moveCursorToFinger(lastTapDownDetails?.localPosition ??
+            d.localPosition);
+        await ffi.cursorModel.syncCursorPosition();
         await inputModel.sendMouse('down', MouseButtons.left);
       }
       await _moveCursorToFinger(d.localPosition);
@@ -482,6 +522,19 @@ class _RawTouchGestureDetectorRegionState
           !visible.contains(offset)) {
         final size = MediaQueryData.fromView(View.of(context)).size;
         await ffi.cursorModel.move(size.width / 2, size.height / 2);
+      }
+      // Build 47: modo mouse igual ao quad — segurou parado
+      // 650 ms e arrastou = esquerdo apertado exato na setinha
+      // (selecionar caixa/arrastar pasta). Arrastar direto
+      // segue so movimentando, sem selecionar (build 38/42).
+      _mouseDragPressed = isMobile &&
+          _tapDownAt != null &&
+          DateTime.now().difference(_tapDownAt!) >=
+              const Duration(milliseconds: 650);
+      if (_mouseDragPressed) {
+        _rightArmed = false;
+        await ffi.cursorModel.syncCursorPosition();
+        await inputModel.sendMouse('down', MouseButtons.left);
       }
     }
   }
@@ -513,7 +566,11 @@ class _RawTouchGestureDetectorRegionState
       // atravessa a tela e chega embaixo sem varios arrastos,
       // e a tela acompanha o mouse na borda (updatePan).
       final speed = d.delta.distance;
-      final gain = 2.4 + (speed > 18 ? 1.2 : (speed > 8 ? 0.6 : 0.0));
+      // Build 47: selecionando/arrastando pasta, ganho 1:1
+      // exato; sem botao, rapido para atravessar (build 46).
+      final gain = _mouseDragPressed
+          ? 1.0
+          : 2.4 + (speed > 18 ? 1.2 : (speed > 8 ? 0.6 : 0.0));
       await ffi.cursorModel
           .updatePan(d.delta * gain, d.localPosition, handleTouch);
     } else {
@@ -532,10 +589,17 @@ class _RawTouchGestureDetectorRegionState
     if (handleTouch) {
       // Build 42: solta so se apertou (segurar-e-arrastar).
       if (_touchDragPressed && !inputModel.relativeMouseMode.value) {
+        await ffi.cursorModel.syncCursorPosition();
         await inputModel.sendMouse('up', MouseButtons.left);
       }
       _touchDragPressed = false;
+    } else if (_mouseDragPressed) {
+      // Build 47: soltar exato no ponto final da selecao/pasta.
+      await ffi.cursorModel.syncCursorPosition();
+      await inputModel.sendMouse('up', MouseButtons.left);
+      _mouseDragPressed = false;
     }
+    _rightArmed = false;
   }
 
   // Reset `_touchModePanStarted` if the one-finger pan gesture is cancelled
@@ -544,6 +608,12 @@ class _RawTouchGestureDetectorRegionState
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
     _touchModePanStarted = false;
+    _rightArmed = false;
+    if (_mouseDragPressed || _touchDragPressed) {
+      inputModel.sendMouse('up', MouseButtons.left);
+      _mouseDragPressed = false;
+      _touchDragPressed = false;
+    }
   }
 
   // scale + pan event
