@@ -347,6 +347,10 @@ class _QuadCellState extends State<QuadCell> {
   void initState() {
     super.initState();
     _liveCells[widget.index] = this;
+    // Build 48: quad (re)montando nao herda cursor virtual da
+    // abertura anterior; semeia da setinha da celula tocada.
+    _gridCursorGlobalShared = null;
+    _gridCursorCellSize = null;
     // Adota a sessão aquecida deste monitor (ou nasce uma agora, em
     // paralelo com os outros quadrados, sem escalonar).
     final entry = MrSessionPool.acquire(
@@ -387,8 +391,8 @@ class _QuadCellState extends State<QuadCell> {
         isMouseMode: () => _mouseMode,
         toggleFollowScreen: () { if (mounted) setState(() => _followScreen = !_followScreen); },
         isFollowScreen: () => _followScreen,
-        clickLeft: () => _ffi?.inputModel.tap(MouseButtons.left),
-        clickRight: () => _ffi?.inputModel.tap(MouseButtons.right),
+        clickLeft: () => _tapAtCursor(MouseButtons.left),
+        clickRight: () => _tapAtCursor(MouseButtons.right),
         scrollUp: () => _ffi?.inputModel.scroll(-1),
         scrollDown: () => _ffi?.inputModel.scroll(1),
         closeCell: () {
@@ -816,10 +820,12 @@ class _QuadCellState extends State<QuadCell> {
   /// arrasto da pasta. Enquanto o apertar nao sai, o cursor fica
   /// congelado no ponto inicial (o move nao anda), para a caixa
   /// nascer onde a setinha esta e nao alguns pixels depois.
-  void _pressLeftExact(Offset down) {
+  void _pressLeftExact(Offset down, {bool atCursor = false}) {
     final ffi = _ffi;
     if (ffi == null) return;
-    if (!_mouseMode) _moveCursorToFinger(down);
+    // Build 48: na grade o apertar e SEMPRE onde a setinha
+    // esta, mesmo se a tela grande ficou em toque direto.
+    if (!_mouseMode && !atCursor) _moveCursorToFinger(down);
     final pos = _exactCursorPos();
     _pressPending = true;
     _enqueueButton(() async {
@@ -860,11 +866,13 @@ class _QuadCellState extends State<QuadCell> {
   // num quadrado; segurar e arrastar uma pasta de um quadrado e
   // soltar em outro transfere; segurar parado (botao direito)
   // numa pasta oferece mandar para outra tela do quad.
-  int _gridHoverIndex = -1; // quadrado onde o dedo esta agora
+  int _gridHoverIndex = -1; // quadrado onde o CURSOR esta agora
   bool _gridHeldDrag = false; // esquerdo apertado na origem
-  // Build 47: quanto o dedo ja arrastou DENTRO da origem com o
+  int _gridSourceIndex = -1; // quadrado de onde a pasta saiu
+  // Build 47: quanto ja arrastou DENTRO da origem com o
   // esquerdo apertado. Atravessar a fronteira so vira
-  // transferencia se ele ja vinha arrastando a pasta (>= 40 px);
+  // transferencia se ele ja vinha arrastando a pasta (>= 40 px
+  // de caminho, build 48: caminho andado, nao distancia reta);
   // so movimentando o mouse (pausa de 450 ms + atravessar) nao
   // dispara aviso nem abre transferencia.
   double _gridHeldTravel = 0;
@@ -879,6 +887,23 @@ class _QuadCellState extends State<QuadCell> {
   static const Duration _gridHoldDragDelay =
       Duration(milliseconds: 450);
 
+  // Build 48 (video dele 28/12, quad: "solto/aperta o dedo o
+  // mouse sai do lugar, toda vez que aperta volta para outro
+  // canto, tem que continuar no mesmo canto"): a grade era o
+  // unico lugar ainda ABSOLUTO — encostar chamava
+  // _moveCursorToFinger e arrastar reposicionava o cursor no
+  // dedo deslocado. Agora a grade e trackpad igual a tela
+  // grande/sessao unica: encostar/apertar NAO move o cursor,
+  // ele continua no mesmo canto e arrastar anda pelo
+  // DESLOCAMENTO do dedo. O cursor da grade e um so, virtual,
+  // nas coordenadas da grade inteira (2x2): atravessar para o
+  // quadrado vizinho e o cursor cruzando a fronteira, sem
+  // nascer onde o dedo esta. Geometria da grade (quadrados,
+  // contain, dois toques abre) intocada.
+  static Offset? _gridCursorGlobalShared;
+  static Size? _gridCursorCellSize;
+  Offset? _gridLastFingerGlobal;
+
   /// Posicao do dedo na grade inteira (2x2, quadrados iguais):
   /// local da celula de origem + deslocamento dela na grade.
   Offset _gridGlobal(Offset local) {
@@ -888,16 +913,56 @@ class _QuadCellState extends State<QuadCell> {
         (widget.index ~/ 2) * h + local.dy);
   }
 
-  /// Quadrado sob o dedo e posicao local dentro dele.
-  (int, Offset) _gridTarget(Offset local) {
+  /// Onde a setinha desta celula esta, em coordenada local da
+  /// celula (inverso de _toRemote, mesmo retangulo do desenho).
+  Offset _cursorLocalPos() {
+    final remote = _remoteSize();
+    final fit = remote == null ? null : _fitRectSize(_bodySize, remote);
+    final pos = _exactCursorPos();
+    if (remote == null || fit == null || pos == null) {
+      return Offset(_bodySize.width / 2, _bodySize.height / 2);
+    }
+    final rect = _ffi?.ffiModel.rect;
+    final originX = rect?.left ?? 0;
+    final originY = rect?.top ?? 0;
+    final remoteW = rect?.width ?? remote.width;
+    final remoteH = rect?.height ?? remote.height;
+    return Offset(
+      fit.left + (pos.dx - originX) / remoteW * fit.width,
+      fit.top + (pos.dy - originY) / remoteH * fit.height,
+    );
+  }
+
+  /// Cursor virtual da grade, semeado da setinha visivel da
+  /// celula tocada so na primeira vez (ou se a grade mudou de
+  /// tamanho). Semear nao manda movimento nenhum: o cursor
+  /// continua onde ja estava desenhado.
+  Offset _seedGridCursor() {
     final w = _bodySize.width;
     final h = _bodySize.height;
-    if (w <= 0 || h <= 0) return (widget.index, local);
-    final g = _gridGlobal(local);
-    final col = (g.dx / w).floor().clamp(0, 1);
-    final row = (g.dy / h).floor().clamp(0, 1);
-    final index = row * 2 + col;
-    return (index, Offset(g.dx - col * w, g.dy - row * h));
+    var cursor = _gridCursorGlobalShared;
+    // Grade nova/tamanho novo: semeia da setinha visivel, sem
+    // reaproveitar posicao virtual de outra abertura do quad.
+    if (cursor == null ||
+        _gridCursorCellSize != _bodySize ||
+        cursor.dx < 0 ||
+        cursor.dy < 0 ||
+        cursor.dx > w * 2 ||
+        cursor.dy > h * 2) {
+      cursor = _gridGlobal(_cursorLocalPos());
+      _gridCursorGlobalShared = cursor;
+      _gridCursorCellSize = _bodySize;
+    }
+    return cursor;
+  }
+
+  int _gridCellOf(Offset global) {
+    final w = _bodySize.width;
+    final h = _bodySize.height;
+    if (w <= 0 || h <= 0) return widget.index;
+    final col = (global.dx / w).floor().clamp(0, 1);
+    final row = (global.dy / h).floor().clamp(0, 1);
+    return row * 2 + col;
   }
 
   void _onGridPointerDown(PointerDownEvent event) {
@@ -905,8 +970,8 @@ class _QuadCellState extends State<QuadCell> {
     _gridPointer = event.pointer;
     _gridDownPos = event.localPosition;
     _gridDownAt = DateTime.now();
-    _gridHoverIndex = widget.index;
     _gridHeldDrag = false;
+    _gridSourceIndex = -1;
     _gridHeldTravel = 0;
     _gridHoldArmed = false;
     _gridHoldTimer?.cancel();
@@ -919,26 +984,30 @@ class _QuadCellState extends State<QuadCell> {
     });
     _gridCarrying = false;
     _gridRightDone = false;
-    _moveCursorToFinger(event.localPosition);
-    // Build 41: segurar parado na grade = clique direito na
-    // pasta/arquivo sob o cursor + folha em portugues para
-    // mandar para outra tela do quad. Mexeu, cancela.
+    // Build 48: encostar NAO pula o cursor para o dedo. So
+    // registra onde o dedo encostou, para o arrasto ser
+    // relativo a partir dai, e onde o cursor ja estava.
+    _gridLastFingerGlobal = _gridGlobal(event.localPosition);
+    _gridHoverIndex = _gridCellOf(_seedGridCursor());
+    // Build 41+48: segurar parado na grade = clique direito
+    // EXATO onde a setinha esta (na celula do cursor, nao na
+    // do dedo) + folha para copiar/mandar UMA pasta/arquivo.
+    // Mexeu, cancela (arrastar seleciona/arrasta a pasta).
     _gridRightTimer?.cancel();
     _gridRightTimer = Timer(_rightClickHold, () {
       if (!mounted ||
           _gridPointer == null ||
-          _gridHoverIndex != widget.index ||
           _gridHeldDrag ||
           _gridCarrying) {
         return;
       }
-      final down = _gridDownPos;
-      if (down == null) return;
+      final cursorCell = _liveCells[_gridHoverIndex];
+      if (cursorCell == null || !cursorCell.mounted) return;
       _gridRightDone = true;
       _gridLastTapUpAt = null;
       _gridLastTapPos = null;
-      _ffi?.inputModel.tap(MouseButtons.right);
-      _showGridRightSheet();
+      cursorCell._tapExact(MouseButtons.right);
+      cursorCell._showGridRightSheet();
     });
     // Build 32: segundo toque encostando dentro da janela de
     // 600 ms e perto do primeiro abre grande na hora, no encostar
@@ -960,45 +1029,71 @@ class _QuadCellState extends State<QuadCell> {
     if (event.pointer != _gridPointer) return;
     final down = _gridDownPos;
     final at = _gridDownAt;
-    if (down == null || at == null) return;
+    final lastFinger = _gridLastFingerGlobal;
+    if (down == null || at == null || lastFinger == null) return;
+    final fingerGlobal = _gridGlobal(event.localPosition);
+    final delta = fingerGlobal - lastFinger;
+    _gridLastFingerGlobal = fingerGlobal;
     final moved = (event.localPosition - down).distance > _tapSlop;
     if (moved) {
       _gridRightTimer?.cancel();
       if (!_gridHoldArmed) _gridHoldTimer?.cancel();
     }
     if (_gridRightDone) return;
-    final (target, targetLocal) = _gridTarget(event.localPosition);
-    // Build 41: segurar um instante e arrastar na origem =
-    // esquerdo apertado (pega a pasta/arquivo, seleciona).
-    // Arrastar direto continua so movendo o mouse, sem botao.
-    // Build 42: sem segurar parado antes, arrastar so move o
-    // mouse entre os quadrados, sem selecionar nada.
+    // Dentro da folga do toque o mouse nao deriva (build 47).
+    if (!moved && !_gridHeldDrag && !_gridCarrying) return;
+    final cursor = _seedGridCursor();
+    final cursorIndex = _gridCellOf(cursor);
+    // Segurar parado 450 ms e arrastar = esquerdo apertado
+    // exato na setinha (pega a pasta especifica que esta sob
+    // ela, ou comeca a caixa de selecao ali). Arrastar direto
+    // so movimenta o mouse, nunca aperta nem seleciona.
     if (!_gridHeldDrag &&
         !_gridCarrying &&
         moved &&
-        _gridHoldArmed &&
-        target == widget.index) {
-      // Build 47: apertar exato na fila (grade/geometria iguais).
-      _pressLeftExact(down);
-      _gridHeldDrag = true;
-      _gridHeldTravel = 0;
+        _gridHoldArmed) {
+      final sourceCell = _liveCells[cursorIndex];
+      if (sourceCell != null && sourceCell.mounted) {
+        sourceCell._pressLeftExact(down, atCursor: true);
+        _gridHeldDrag = true;
+        _gridSourceIndex = cursorIndex;
+        _gridHeldTravel = 0;
+        // Cursor congelado ate o apertar sair (build 47): a
+        // caixa/pasta nasce onde a setinha esta.
+        return;
+      }
     }
-    if (_gridHeldDrag && target == widget.index) {
-      _gridHeldTravel = (event.localPosition - down).distance;
+    if (_liveCells[_gridSourceIndex]?._pressPending ?? false) {
+      return;
+    }
+    // Relativo: com o esquerdo apertado (pasta/caixa) ganho
+    // 1:1 exato; sem botao, rapido igual a tela grande.
+    final speed = delta.distance;
+    final gain = (_gridHeldDrag || _gridCarrying)
+        ? 1.0
+        : 2.4 + (speed > 18 ? 1.2 : (speed > 8 ? 0.6 : 0.0));
+    final w = _bodySize.width;
+    final h = _bodySize.height;
+    if (w <= 0 || h <= 0) return;
+    final next = Offset(
+      (cursor.dx + delta.dx * gain).clamp(0.0, w * 2 - 0.5).toDouble(),
+      (cursor.dy + delta.dy * gain).clamp(0.0, h * 2 - 0.5).toDouble(),
+    );
+    _gridCursorGlobalShared = next;
+    final target = _gridCellOf(next);
+    if (_gridHeldDrag && target == _gridSourceIndex) {
+      _gridHeldTravel += (next - cursor).distance;
     }
     if (target != _gridHoverIndex) {
-      // Atravessou a fronteira: foco/selecao acompanham o dedo,
-      // cursor nasce no quadrado de destino onde o dedo esta,
-      // NENHUM clique fantasma em nenhum dos dois.
       if (_gridHeldDrag) {
-        // Carregando pasta/arquivo: solta o botao na origem (o
-        // item fica la) e vira transferencia — soltar o dedo
-        // no outro quadrado confirma o destino.
-        // Build 47: SEM aviso ao atravessar (disparava so
-        // movimentando o mouse) e so vira transferencia se ja
-        // vinha arrastando a pasta na origem (>= 40 px). Sem
-        // arrasto intencional, e so o mouse atravessando.
-        _releaseLeftExact();
+        // Carregando a pasta: solta o botao na origem (o item
+        // fica la) e vira transferencia — soltar o dedo no
+        // outro quadrado confirma o destino. SEM aviso ao
+        // atravessar (build 47) e so vira transferencia se ja
+        // vinha arrastando a pasta na origem (>= 40 px de
+        // caminho). Sem arrasto intencional, e so o mouse
+        // atravessando, sem aviso e sem folha.
+        _liveCells[_gridSourceIndex]?._releaseLeftExact();
         _gridHeldDrag = false;
         _gridCarrying = _gridHeldTravel >= 40;
       }
@@ -1007,23 +1102,15 @@ class _QuadCellState extends State<QuadCell> {
       _gridLastTapUpAt = null;
       _gridLastTapPos = null;
     }
-    // Mouse livre e deslocado (build 43): o cursor fica
-    // acima/esquerda do dedo, podendo estar no quadrado
-    // vizinho; quem recebe o movimento e o quadrado do
-    // CURSOR, no ponto deslocado exato (limitado a grade).
-    // Build 44: mesma regra de borda da tela grande — perto da
-    // borda da grade o deslocamento diminui e a ponta alcanca
-    // topo/cantos/barra de tarefas de qualquer quadrado.
-    final cg = MrCursorPrefs.cursorLocalFor(
-        _gridGlobal(event.localPosition),
-        Size(_bodySize.width * 2, _bodySize.height * 2));
-    final ccol = (cg.dx / _bodySize.width).floor().clamp(0, 1);
-    final crow = (cg.dy / _bodySize.height).floor().clamp(0, 1);
-    final cursorCell = _liveCells[crow * 2 + ccol];
+    // Quem recebe o movimento e a celula do CURSOR, no ponto
+    // exato dele dentro dela (chega embaixo/topo/cantos: a
+    // borda da grade limita em w*2-0,5 e o _toRemote limita
+    // na base da imagem, barra de tarefas incluida).
+    final cursorCell = _liveCells[target];
     if (cursorCell != null && cursorCell.mounted) {
       cursorCell._moveTo(Offset(
-          cg.dx - ccol * _bodySize.width,
-          cg.dy - crow * _bodySize.height));
+          next.dx - (target % 2) * w,
+          next.dy - (target ~/ 2) * h));
     }
   }
 
@@ -1033,44 +1120,62 @@ class _QuadCellState extends State<QuadCell> {
     _gridRightTimer?.cancel();
     _gridHoldTimer?.cancel();
     _gridHoldArmed = false;
+    _gridLastFingerGlobal = null;
     final down = _gridDownPos;
     final at = _gridDownAt;
     final hover = _gridHoverIndex;
     final carrying = _gridCarrying;
+    final source = _gridSourceIndex;
     if (_gridHeldDrag) {
-      _releaseLeftExact();
+      _liveCells[source]?._releaseLeftExact();
       _gridHeldDrag = false;
     }
     _gridCarrying = false;
+    _gridSourceIndex = -1;
     _gridDownPos = null;
     _gridDownAt = null;
     if (down == null || at == null) return;
-    // Build 41: soltou carregando em outro quadrado =
-    // transferencia. Ja havia copiado = cola ali. Nao havia =
-    // abre a escolha da pasta na origem ja com este destino
-    // marcado; confirmar transfere, com barra de progresso
-    // dentro do quadrado e confirmacao em portugues (build 28).
-    // O caminho nao sabe o nome da pasta que o dedo pegou na
-    // tela do cliente — por isso a escolha confirma o item.
-    if (carrying && hover != widget.index) {
+    // Build 48: soltou a pasta especifica em outro quadrado =
+    // transferir SO ela. Ja havia copiado uma (direito ->
+    // copiar) = cola ali automatico. Nao havia = folha de
+    // item UNICO na origem ja com este destino: confirmar
+    // transfere direto, sem segunda folha e sem marcar todas.
+    if (carrying && source >= 0 && hover != source) {
       final dest = MrQuadTransferHub.instance.cells[hover];
       if (dest == null || !dest.connected()) {
         showToast('Solte sobre uma tela conectada para transferir.');
-      } else if (MrQuadTransferHub.instance.clipboard.value != null) {
-        unawaited(showQuadPasteFlow(context, hover));
+      } else if (MrQuadTransferHub.instance.pasteArmed &&
+          MrQuadTransferHub.instance.clipboardIsSingle &&
+          MrQuadTransferHub.instance.clipboard.value?.sourceIndex !=
+              hover) {
+        unawaited(showQuadAutoPasteFlow(context, hover));
       } else {
-        unawaited(showQuadCopyFlow(context, widget.index,
+        unawaited(showQuadSingleCopyFlow(context, source,
             presetDestinationIndex: hover));
       }
       return;
     }
-    if (_gridRightDone || hover != widget.index) {
+    if (_gridRightDone) {
       _gridRightDone = false;
       return;
     }
     final quick =
         DateTime.now().difference(at) <= _gridTapMaxDuration;
     final still = (event.localPosition - down).distance <= _gridTapSlop;
+    // Build 48: esquerdo colar em outra tela. Com uma pasta/
+    // arquivo copiado pelo direito (colagem armada), o toque
+    // esquerdo nesta tela cola ali sozinho. Sem colagem
+    // armada, toque segue so selecionando o quadrado.
+    if (quick && still &&
+        MrQuadTransferHub.instance.pasteArmed &&
+        MrQuadTransferHub.instance.clipboardIsSingle &&
+        MrQuadTransferHub.instance.clipboard.value?.sourceIndex !=
+            widget.index) {
+      _gridLastTapUpAt = null;
+      _gridLastTapPos = null;
+      unawaited(showQuadAutoPasteFlow(context, widget.index));
+      return;
+    }
     if (quick && still && _model.focusedIndex.value != widget.index) {
       _gridLastTapUpAt = DateTime.now();
       _gridLastTapPos = event.localPosition;
@@ -1086,12 +1191,14 @@ class _QuadCellState extends State<QuadCell> {
     _gridRightTimer?.cancel();
     _gridHoldTimer?.cancel();
     _gridHoldArmed = false;
+    _gridLastFingerGlobal = null;
     if (_gridHeldDrag) {
-      _releaseLeftExact();
+      _liveCells[_gridSourceIndex]?._releaseLeftExact();
       _gridHeldDrag = false;
     }
     // Gesto interrompido nao clica nem transfere nada.
     _gridCarrying = false;
+    _gridSourceIndex = -1;
     _gridRightDone = false;
     _gridDownPos = null;
     _gridDownAt = null;
@@ -1102,7 +1209,11 @@ class _QuadCellState extends State<QuadCell> {
   /// portugues, sem sair do quad.
   void _showGridRightSheet() {
     final hub = MrQuadTransferHub.instance;
-    final destinations = hub.destinationsFrom(widget.index);
+    // Build 48: destino explicito enxerga tambem o outro
+    // monitor do mesmo computador (mandar daqui para aquela
+    // tela), nao so um por computador.
+    final destinations = hub.destinationsFrom(widget.index,
+        excludeSourcePeer: false, onePerPeer: false);
     final clip = hub.clipboard.value;
     showModalBottomSheet<void>(
       context: context,
@@ -1126,9 +1237,10 @@ class _QuadCellState extends State<QuadCell> {
               const Padding(
                 padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: Text(
-                  'O menu do cliente abriu na tela. Para colocar '
-                  'uma pasta ou arquivo em outra tela do quad, '
-                  'escolha o destino. O arquivo passa por este '
+                  'O menu do cliente abriu onde a setinha esta. '
+                  'Para colocar UMA pasta ou arquivo em outra '
+                  'tela do quad, escolha o destino e confirme '
+                  'so aquele item. O arquivo passa por este '
                   'aparelho, com barra de progresso no quadrado.',
                   style: TextStyle(color: Colors.white60, fontSize: 13),
                 ),
@@ -1138,11 +1250,12 @@ class _QuadCellState extends State<QuadCell> {
                   leading: const Icon(Icons.drive_folder_upload,
                       color: Colors.white70),
                   title: Text(
-                      'Mandar pasta/arquivo daqui para ${dest.label}…',
+                      'Mandar uma pasta/arquivo daqui para ${dest.label}…',
                       style: const TextStyle(color: Colors.white)),
                   onTap: () {
                     Navigator.of(sheetContext).pop();
-                    unawaited(showQuadCopyFlow(context, widget.index,
+                    unawaited(showQuadSingleCopyFlow(
+                        context, widget.index,
                         presetDestinationIndex: dest.index));
                   },
                 ),
@@ -1155,25 +1268,37 @@ class _QuadCellState extends State<QuadCell> {
               if (clip != null)
                 ListTile(
                   leading: const Icon(Icons.paste, color: Colors.white70),
-                  title: Text('Colar aqui: ${clip.summary}',
+                  title: Text('Colar aqui agora: ${clip.summary}',
                       style: const TextStyle(color: Colors.white)),
                   subtitle: Text('De ${clip.sourceLabel}',
                       style: const TextStyle(color: Colors.white54)),
                   onTap: () {
                     Navigator.of(sheetContext).pop();
-                    unawaited(showQuadPasteFlow(context, widget.index));
+                    // Build 48: item unico copiado pelo direito
+                    // cola automatico; copia do menu (varios)
+                    // segue escolhendo a pasta na folha.
+                    if (hub.clipboardIsSingle) {
+                      hub.armPaste();
+                      unawaited(
+                          showQuadAutoPasteFlow(context, widget.index));
+                    } else {
+                      unawaited(
+                          showQuadPasteFlow(context, widget.index));
+                    }
                   },
                 ),
               ListTile(
                 leading: const Icon(Icons.copy, color: Colors.white70),
-                title: const Text('Copiar pasta/arquivo daqui…',
+                title: const Text('Copiar uma pasta/arquivo daqui…',
                     style: TextStyle(color: Colors.white)),
                 subtitle: const Text(
-                    'Depois cole ou envie para os outros quadrados',
+                    'Depois toque com o esquerdo em outra tela '
+                    'para colar ali',
                     style: TextStyle(color: Colors.white54)),
                 onTap: () {
                   Navigator.of(sheetContext).pop();
-                  unawaited(showQuadCopyFlow(context, widget.index));
+                  unawaited(
+                      showQuadSingleCopyFlow(context, widget.index));
                 },
               ),
               ListTile(
@@ -1500,6 +1625,16 @@ class _QuadCellState extends State<QuadCell> {
       // Build 47: segurou parado e soltou = botao direito exato
       // na setinha, abre o menu (copiar) onde ele esta vendo.
       _tapExact(MouseButtons.right, finger: down);
+    } else if (!_moved && still && quick && !_rightClicked &&
+        !_doubleConsumed &&
+        MrQuadTransferHub.instance.pasteArmed &&
+        MrQuadTransferHub.instance.clipboardIsSingle &&
+        MrQuadTransferHub.instance.clipboard.value?.sourceIndex !=
+            widget.index) {
+      // Build 48: esquerdo colar nesta tela grande = colagem
+      // automatica do item unico copiado pelo direito em
+      // outra tela, em vez do clique esquerdo comum.
+      unawaited(showQuadAutoPasteFlow(context, widget.index));
     } else if (!_moved && still && quick && !_rightClicked &&
         !_doubleConsumed) {
       // Build 42: toque curto clica NA HORA, onde tocou, e
