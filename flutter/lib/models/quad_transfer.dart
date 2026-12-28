@@ -426,6 +426,18 @@ class MrQuadTransferHub {
   /// O que foi copiado e está guardado neste aparelho.
   final Rxn<MrQuadClipboard> clipboard = Rxn<MrQuadClipboard>();
 
+  // Build 48 (video dele 28/12: "botao direito copiar aqui,
+  // esquerdo colar outro computador, transferencia automatica"):
+  // copiar UMA pasta/arquivo pelo clique direito ARMA a colagem.
+  // O proximo toque esquerdo em outra tela cola ali sozinho, sem
+  // folha de destino. Copiar pelo menu (varios itens) nao arma:
+  // colar automatico e so do item unico identificado na folha.
+  bool _pasteArmed = false;
+  bool get pasteArmed => _pasteArmed;
+  bool get clipboardIsSingle => clipboard.value?.items.length == 1;
+  void armPaste() => _pasteArmed = clipboardIsSingle;
+  void disarmPaste() => _pasteArmed = false;
+
   final Map<String, MrAuxSession> _auxByPeer = {};
 
   void registerCell(MrQuadCellRef cell) {
@@ -449,7 +461,7 @@ class MrQuadTransferHub {
   /// são o mesmo computador — enviar uma vez só, e a interface diz
   /// isso). Quem não conectou ainda não entra.
   List<MrQuadCellRef> destinationsFrom(int sourceIndex,
-      {bool excludeSourcePeer = true}) {
+      {bool excludeSourcePeer = true, bool onePerPeer = true}) {
     final source = cells[sourceIndex];
     final seen = <String>{};
     final result = <MrQuadCellRef>[];
@@ -462,7 +474,10 @@ class MrQuadTransferHub {
           cell.peerKey == source.peerKey) {
         continue;
       }
-      if (!seen.add(cell.peerKey)) continue;
+      // Build 48: destino explicito (arrastar/direito para um
+      // quadrado) enxerga tambem o outro monitor do MESMO
+      // computador; enviar para todos segue um por computador.
+      if (onePerPeer && !seen.add(cell.peerKey)) continue;
       if (!cell.connected()) continue;
       result.add(cell);
     }
@@ -903,6 +918,7 @@ class MrQuadTransferHub {
   Future<void> clearClipboard() async {
     final clip = clipboard.value;
     clipboard.value = null;
+    _pasteArmed = false;
     if (clip != null && !clip.fromLocalDevice) {
       await _deleteDirQuiet(clip.stagingDir);
     }
