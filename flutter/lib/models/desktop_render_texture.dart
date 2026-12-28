@@ -17,6 +17,15 @@ class _PixelbufferTexture {
   SessionID? _sessionId;
   bool _destroying = false;
   int? _id;
+  // Build 26: quando a criacao comecou, para saber se ela morreu
+  // (id nunca chegou) sem atropelar criacao em andamento.
+  DateTime? _createdAt;
+  bool get mrDead =>
+      _id == null || _id == -1
+          ? (_createdAt != null &&
+              DateTime.now().difference(_createdAt!) >
+                  const Duration(seconds: 3))
+          : false;
 
   final textureRenderer = TextureRgbaRenderer();
 
@@ -26,6 +35,7 @@ class _PixelbufferTexture {
     _display = d;
     _textureKey = bind.getNextTextureKey();
     _sessionId = sessionId;
+    _createdAt = DateTime.now();
 
     textureRenderer.createTexture(_textureKey).then((id) async {
       _id = id;
@@ -64,6 +74,12 @@ class _GpuTexture {
   int _display = 0;
   int? _id;
   int? _output;
+  DateTime? _createdAt;
+  bool get mrDead =>
+      support &&
+      (_id == null || _output == null) &&
+      _createdAt != null &&
+      DateTime.now().difference(_createdAt!) > const Duration(seconds: 3);
 
   int get display => _display;
 
@@ -75,6 +91,7 @@ class _GpuTexture {
     if (support) {
       _sessionId = sessionId;
       _display = d;
+      _createdAt = DateTime.now();
 
       gpuTextureRenderer.registerTexture().then((id) async {
         _id = id;
@@ -222,6 +239,33 @@ class TextureModel {
         }
       }
     }
+  }
+
+  /// Build 26: garante textura viva deste monitor. Antes,
+  /// updateCurrentDisplay so criava se nao existisse no mapa:
+  /// criacao que falhou (id -1/nunca chegou, sessao aquecida sem
+  /// widget montado) deixava objeto morto no mapa e reabrir o
+  /// quad nunca recriava — quadrado sem telinha para sempre no
+  /// notebook/PC, enquanto o celular (rgba, sem textura) abria
+  /// vivo. Morta ha mais de 3 s: destroi, tira do mapa e cria
+  /// de novo; registrar de novo tambem rearma o aviso de
+  /// primeira imagem no nucleo.
+  void mrEnsureTexture(int display) {
+    if (isWeb) return;
+    final ffi = parent.target;
+    if (ffi == null) return;
+    final pixel = _pixelbufferRenderTextures[display];
+    if (pixel != null && pixel.mrDead) {
+      pixel.destroy(true, ffi);
+      _pixelbufferRenderTextures.remove(display);
+      _control.remove(display);
+    }
+    final gpu = _gpuRenderTextures[display];
+    if (gpu != null && gpu.mrDead) {
+      gpu.destroy(true, ffi);
+      _gpuRenderTextures.remove(display);
+    }
+    updateCurrentDisplay(display);
   }
 
   onRemotePageDispose(bool closeSession) async {
