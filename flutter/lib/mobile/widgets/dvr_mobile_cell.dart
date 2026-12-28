@@ -392,6 +392,8 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _longPressTimer?.cancel();
     _singleTapTimer?.cancel();
     _holdArmTimer?.cancel();
+    _gridHoldTimer?.cancel();
+    _gridRightTimer?.cancel();
     _cursorRemotePos.dispose();
     _focusedWorker?.dispose();
     _detachFrameListener();
@@ -775,10 +777,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   /// arrasto da pasta. Enquanto o apertar nao sai, o cursor fica
   /// congelado no ponto inicial (o move nao anda), para a caixa
   /// nascer onde a setinha esta e nao alguns pixels depois.
-  void _pressLeftExact(Offset down) {
+  void _pressLeftExact(Offset down, {bool atCursor = false}) {
     final ffi = _ffi;
     if (ffi == null) return;
-    if (!_mouseMode) _moveCursorToFinger(down);
+    if (!_mouseMode && !atCursor) _moveCursorToFinger(down);
     final pos = _exactCursorPos();
     _pressPending = true;
     _enqueueButton(() async {
@@ -1164,31 +1166,46 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
 
   // Grade (build 37): toque simples seleciona; segundo toque
   // rápido e perto abre grande.
+  // Build 48 (mesma regra do quad, video dele 28/12): grade do
+  // DVR tambem era absoluta — encostar/arrastar pulava o
+  // cursor para o dedo. Agora encostar nao move, arrastar
+  // anda relativo de onde a setinha esta, segurar parado e
+  // arrastar seleciona/arrasta com ganho 1:1, segurar parado
+  // e soltar = direito exato na setinha (menu de copiar).
   DateTime? _gridLastTapUpAt;
   Offset? _gridLastTapPos;
   Offset? _gridDownPos;
   DateTime? _gridDownAt;
   int? _gridPointer;
+  Offset? _gridLastFingerPos;
   bool _gridSelected = false;
-  // Build 42: grade do DVR igual ao quad — arrastar direto so
-  // move o mouse (sem selecionar); segurar parado 650 ms e
-  // arrastar seleciona com o botao apertado.
   Timer? _gridHoldTimer;
   bool _gridHoldArmed = false;
   bool _gridDragging = false;
+  Timer? _gridRightTimer;
+  bool _gridRightArmed = false;
 
   void _onGridPointerDown(PointerDownEvent event) {
     _gridSelected = true;
     _gridPointer = event.pointer;
     _gridDownPos = event.localPosition;
     _gridDownAt = DateTime.now();
+    _gridLastFingerPos = event.localPosition;
     _gridHoldArmed = false;
     _gridDragging = false;
-    _moveCursorToFinger(event.localPosition);
+    _gridRightArmed = false;
+    // Build 48: encostar NAO pula o cursor para o dedo.
     _gridHoldTimer?.cancel();
-    _gridHoldTimer = Timer(const Duration(milliseconds: 650), () {
+    _gridRightTimer?.cancel();
+    _gridHoldTimer = Timer(const Duration(milliseconds: 450), () {
       if (mounted && _gridPointer != null && !_gridDragging) {
         _gridHoldArmed = true;
+      }
+    });
+    _gridRightTimer?.cancel();
+    _gridRightTimer = Timer(_rightClickHold, () {
+      if (mounted && _gridPointer != null && !_gridDragging) {
+        _gridRightArmed = true;
       }
     });
     final last = _gridLastTapUpAt;
@@ -1200,6 +1217,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
         (event.localPosition - lastPos).distance <= _doubleTapSlop) {
       _gridLastTapUpAt = null;
       _gridLastTapPos = null;
+      _gridRightTimer?.cancel();
       _openFullscreen();
     }
   }
@@ -1207,26 +1225,45 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   void _onGridPointerMove(PointerMoveEvent event) {
     if (event.pointer != _gridPointer) return;
     final down = _gridDownPos;
-    if (down == null) return;
+    final lastFinger = _gridLastFingerPos;
+    if (down == null || lastFinger == null) return;
+    final delta = event.localPosition - lastFinger;
+    _gridLastFingerPos = event.localPosition;
     final moved = (event.localPosition - down).distance > _tapSlop;
-    if (moved && !_gridHoldArmed) _gridHoldTimer?.cancel();
-    if (!_gridDragging && moved && _gridHoldArmed) {
-      // Build 47: apertar exato na fila (grade/geometria iguais).
-      _pressLeftExact(down);
-      _gridDragging = true;
+    if (moved) {
+      _gridRightTimer?.cancel();
+      _gridRightArmed = false;
+      if (!_gridHoldArmed) _gridHoldTimer?.cancel();
     }
-    _moveCursorToFinger(event.localPosition);
+    if (!moved && !_gridDragging) return;
+    if (!_gridDragging && moved && _gridHoldArmed) {
+      // Apertar exato na setinha, na fila; cursor congelado
+      // ate o apertar sair (build 47).
+      _pressLeftExact(down, atCursor: true);
+      _gridDragging = true;
+      _dragging = true; // ganho 1:1 no _moveCursorBy
+      return;
+    }
+    if (_pressPending) return;
+    _moveCursorBy(delta);
   }
 
   void _onGridPointerUp(PointerEvent event) {
     if (event.pointer != _gridPointer || !_gridSelected) return;
     _gridPointer = null;
     _gridHoldTimer?.cancel();
+    _gridRightTimer?.cancel();
     _gridHoldArmed = false;
+    _gridLastFingerPos = null;
     if (_gridDragging) {
       _releaseLeftExact();
       _gridDragging = false;
+      _dragging = false;
+    } else if (_gridRightArmed) {
+      // Segurou parado e soltou = direito exato na setinha.
+      _tapExact(MouseButtons.right);
     }
+    _gridRightArmed = false;
     final down = _gridDownPos;
     final at = _gridDownAt;
     _gridDownPos = null;
@@ -1242,6 +1279,24 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       _gridLastTapUpAt = null;
       _gridLastTapPos = null;
     }
+  }
+
+  void _onGridPointerCancel(PointerCancelEvent event) {
+    if (event.pointer != _gridPointer) return;
+    _gridPointer = null;
+    _gridHoldTimer?.cancel();
+    _gridRightTimer?.cancel();
+    _gridHoldArmed = false;
+    _gridRightArmed = false;
+    _gridLastFingerPos = null;
+    if (_gridDragging) {
+      _releaseLeftExact();
+      _gridDragging = false;
+      _dragging = false;
+    }
+    // Gesto interrompido nao clica nem abre menu.
+    _gridDownPos = null;
+    _gridDownAt = null;
   }
 
   // ------------------------------------------------------------------
@@ -1604,7 +1659,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       onPointerDown: _onGridPointerDown,
       onPointerMove: _onGridPointerMove,
       onPointerUp: _onGridPointerUp,
-      onPointerCancel: _onGridPointerUp,
+      onPointerCancel: _onGridPointerCancel,
       child: image,
     );
   }
