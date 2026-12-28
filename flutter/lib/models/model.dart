@@ -139,6 +139,15 @@ class FfiModel with ChangeNotifier {
   /// monitor que foi pedido, igual câmera de DVR.
   bool mrFixedDisplay = false;
 
+  /// Build 26: monitor fixo desta sessao de quadrado, conhecido
+  /// desde o nascimento (pool). Sem ele, o peer_info da irma
+  /// deixava pi.currentDisplay no monitor da principal (a conta
+  /// peerGetSessionsCount <= 1 nao vale com 4 sessoes do mesmo
+  /// cliente) e textura/tamanho/retangulo nasciam do monitor
+  /// errado: o nucleo descartava o quadro por tamanho e o
+  /// quadrado ficava sem telinha no notebook/PC.
+  int? mrFixedDisplayIndex;
+
   RxBool waitForImageDialogShow = true.obs;
   Timer? waitForImageTimer;
   RxBool waitForFirstImage = true.obs;
@@ -1392,16 +1401,26 @@ class FfiModel with ChangeNotifier {
       _pi.primaryDisplay = currentDisplay;
     }
 
-    if (bind.peerGetSessionsCount(
+    if (mrFixedDisplay && mrFixedDisplayIndex != null) {
+      // Build 26: quadrado nasce e fica no monitor dele.
+      _pi.currentDisplay = mrFixedDisplayIndex!;
+    } else if (bind.peerGetSessionsCount(
             id: peerId, connType: parent.target!.connType.index) <=
         1) {
       _pi.currentDisplay = currentDisplay;
     }
 
-    try {
-      CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
-    } catch (e) {
-      //
+    // Build 24 restaurada (a 46 do celular sobrescreveu): irma
+    // de monitor fixo nao escreve o estado compartilhado de
+    // monitor do cliente — ela sobrescrevia o monitor da
+    // sessao principal e os quadrados criavam/destruiam textura
+    // no monitor errado.
+    if (!mrFixedDisplay) {
+      try {
+        CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
+      } catch (e) {
+        //
+      }
     }
 
     final connType = parent.target?.connType;
@@ -2000,6 +2019,16 @@ class ImageModel with ChangeNotifier {
 
   addCallbackOnFirstImage(Function(String) cb) => callbacksOnFirstImage.add(cb);
 
+  /// Build 24 restaurada (a 46 sobrescreveu): prova de vida do
+  /// caminho de textura (desktop). Sem isto frameCount/
+  /// lastFrameAt nunca andavam no desktop e nem o pool nem o
+  /// quadrado sabiam que a imagem ja estava viva.
+  void mrNoteTextureFrame() {
+    frameCount++;
+    lastFrameAt = DateTime.now();
+    notifyListeners();
+  }
+
   /// Build 31: limpa a marca de buffer não buscado no núcleo
   /// (destrava stream congelado sem reconectar).
   void releaseNextFrame(int display) =>
@@ -2553,7 +2582,11 @@ class CanvasModel with ChangeNotifier {
     _mobileViewportSize = size;
     // Só reenquadra se já há imagem; antes disso quem enquadra é a
     // primeira imagem (updateViewStyle no onEvent2UIRgba).
-    if (parent.target?.imageModel.image != null) {
+    // Build 26: no desktop a imagem e textura, image fica null
+    // para sempre — quadrado adotado nunca reenquadrava para a
+    // area dele. Quadro de textura conta como imagem aqui.
+    final img = parent.target?.imageModel;
+    if (img != null && (img.image != null || img.frameCount > 0)) {
       updateViewStyle();
     }
   }
@@ -4746,6 +4779,8 @@ class FFI {
             return;
           }
           textureModel.setTextureType(display: display, gpuTexture: gpuTexture);
+          // Build 24 restaurada: quadro de textura tambem e quadro.
+          imageModel.mrNoteTextureFrame();
           onEvent2UIRgba();
         }
       }();
