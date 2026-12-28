@@ -676,7 +676,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   );
                 })
               ],
-            )),
+            ))),
             Obx(() => Stack(
                   alignment: Alignment.bottomCenter,
                   children: [
