@@ -122,6 +122,25 @@ Future<void> showQuadCellTransferMenu(
                 unawaited(showQuadCopyFlow(context, cellIndex));
               },
             ),
+            // Build 48: caminho da tela grande (barra ->
+            // transferir): copia UMA pasta/arquivo e arma a
+            // colagem com o esquerdo na outra tela.
+            ListTile(
+              leading: const Icon(Icons.content_copy,
+                  color: Colors.white70),
+              title: const Text(
+                  'Copiar uma pasta/arquivo (colar com o esquerdo noutra tela)…',
+                  style: TextStyle(color: Colors.white)),
+              subtitle: const Text(
+                'So aquela pasta/arquivo, nunca todas',
+                style: TextStyle(color: Colors.white54),
+              ),
+              enabled: cell.connected() && !(task?.running ?? false),
+              onTap: () {
+                Navigator.of(context).pop();
+                unawaited(showQuadSingleCopyFlow(context, cellIndex));
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.paste, color: Colors.white70),
               title: const Text('Colar aqui…',
@@ -319,6 +338,139 @@ Future<void> showQuadCopyFlow(BuildContext context, int cellIndex,
   }
 }
 
+/// Build 48 (video dele 28/12): UMA pasta/arquivo so, nunca
+/// todas. O dedo na tela do cliente nao diz o nome do item que
+/// ele pegou (a imagem nao carrega o nome), entao a folha
+/// confirma o item UNICO: tocar marca so aquele (marcar outro
+/// desmarca o anterior) e o botao diz o nome. Com destino ja
+/// escolhido (arrastou para o outro quadrado, ou direito ->
+/// mandar para aquela tela), confirmar transfere direto para
+/// la, sem segunda folha. Sem destino (direito -> copiar),
+/// arma a colagem: o proximo toque esquerdo em outra tela
+/// cola ali sozinho (showQuadAutoPasteFlow).
+Future<void> showQuadSingleCopyFlow(BuildContext context, int cellIndex,
+    {int? presetDestinationIndex}) async {
+  final cell = _hub.cells[cellIndex];
+  if (cell == null) return;
+  if (!cell.connected()) {
+    showToast('Espere este quadrado conectar para copiar dele.');
+    return;
+  }
+  final dest = presetDestinationIndex == null
+      ? null
+      : _hub.cells[presetDestinationIndex];
+  final aux = _hub.auxFor(cell);
+  final selected = await _showSheet<List<Entry>>(
+    context,
+    _RemoteBrowserSheet(
+      title: 'Copiar uma pasta/arquivo de ${cell.label}',
+      subtitle: dest == null
+          ? 'Marque UMA pasta ou arquivo, so a que voce pegou. '
+              'Depois toque com o esquerdo em outra tela para '
+              'colar ali.'
+          : 'Marque UMA pasta ou arquivo, so a que voce pegou. '
+              'Confirmar transfere direto para ${dest.label} '
+              '(pasta inicial dele), passando por este aparelho.',
+      aux: aux,
+      mode: _BrowserMode.selectItems,
+      singleItem: true,
+      confirmLabel: dest == null
+          ? 'Copiar esta pasta/arquivo'
+          : 'Transferir para ${dest.label}',
+    ),
+  );
+  if (selected == null || selected.isEmpty || !context.mounted) return;
+  // Trava do item unico: mesmo se a folha um dia devolver mais,
+  // daqui so sai o primeiro marcado, nunca a pasta inteira.
+  final ok = await _hub.copyFromCell(cell, aux, [selected.first]);
+  if (!context.mounted) return;
+  if (!ok) {
+    final task = _hub.tasks[cellIndex];
+    showToast(task?.error.value.isNotEmpty == true
+        ? task!.error.value
+        : 'Não copiou. Veja o aviso dentro do quadrado.');
+    return;
+  }
+  if (dest != null) {
+    await _sendToCellsAutomatic(context,
+        sourceIndex: cellIndex, cells: [dest]);
+    return;
+  }
+  _hub.armPaste();
+  showToast('Copiado: ${_hub.clipboard.value?.summary}. '
+      'Toque com o esquerdo em outra tela para colar ali.');
+}
+
+/// Build 48: esquerdo colar em outra tela = transferencia
+/// automatica do item unico copiado pelo direito/arrasto, para
+/// a pasta inicial daquele cliente, sem folha de destino.
+/// Devolve false (sem fazer nada) se nao ha colagem armada de
+/// item unico vinda de outra tela — toque comum segue comum.
+Future<bool> showQuadAutoPasteFlow(
+    BuildContext context, int cellIndex) async {
+  final clip = _hub.clipboard.value;
+  final cell = _hub.cells[cellIndex];
+  if (clip == null || cell == null) return false;
+  if (!_hub.pasteArmed || !_hub.clipboardIsSingle) return false;
+  if (clip.sourceIndex == cellIndex) return false;
+  if (!cell.connected()) {
+    showToast('Espere esta tela conectar para colar nela.');
+    return true;
+  }
+  _hub.disarmPaste();
+  await _sendToCellsAutomatic(context,
+      sourceIndex: clip.sourceIndex, cells: [cell]);
+  return true;
+}
+
+/// Envio automatico para destinos ja escolhidos: prepara cada
+/// destino (senha na tela, se pedir) e envia, com a barra
+/// dentro de cada quadrado. Sem folha de escolha: quem chamou
+/// ja sabe o destino (arrasto, direito ou toque esquerdo).
+Future<void> _sendToCellsAutomatic(
+  BuildContext context, {
+  required int sourceIndex,
+  required List<MrQuadCellRef> cells,
+  bool overwrite = false,
+}) async {
+  final readyCells = <MrQuadCellRef>[];
+  for (final cell in cells) {
+    if (!context.mounted) return;
+    final aux = _hub.auxFor(cell);
+    if (!aux.ready) {
+      final ok = await _showSheet<bool>(
+        context,
+        _AuxGateSheet(
+          title: 'Preparando ${cell.label}',
+          aux: aux,
+        ),
+      );
+      if (ok != true) {
+        showToast('${cell.label} ficou de fora: '
+            '${aux.error.value.isNotEmpty ? aux.error.value : 'não abriu a transferência.'}');
+        continue;
+      }
+    }
+    readyCells.add(cell);
+  }
+  if (readyCells.isEmpty || !context.mounted) return;
+  showToast('Transferindo para ${readyCells.map((c) => c.label).join(', ')}. '
+      'A barra fica dentro do quadrado.');
+  final results = await _hub.sendClipboardToCells(
+    readyCells,
+    overwrite: overwrite,
+  );
+  if (!context.mounted) return;
+  final okCount = results.values.where((ok) => ok).length;
+  if (okCount == readyCells.length) {
+    showToast('Chegou em ${readyCells.map((c) => c.label).join(', ')} '
+        '(pasta inicial).');
+  } else {
+    showToast('Chegou em $okCount de ${readyCells.length}. '
+        'Veja o aviso dentro do quadrado que falhou.');
+  }
+}
+
 /// COLAR AQUI: escolhe a pasta de destino neste cliente e envia.
 Future<void> showQuadPasteFlow(BuildContext context, int cellIndex) async {
   final cell = _hub.cells[cellIndex];
@@ -389,42 +541,12 @@ Future<void> showQuadSendToAllFlow(
   );
   if (chosen == null || chosen.cells.isEmpty || !context.mounted) return;
   // Prepara cada destino antes de enviar: senha pedida aqui, na
-  // tela, nunca no meio do envio.
-  final readyCells = <MrQuadCellRef>[];
-  for (final cell in chosen.cells) {
-    if (!context.mounted) return;
-    final aux = _hub.auxFor(cell);
-    if (!aux.ready) {
-      final ok = await _showSheet<bool>(
-        context,
-        _AuxGateSheet(
-          title: 'Preparando ${cell.label}',
-          aux: aux,
-        ),
-      );
-      if (ok != true) {
-        showToast('${cell.label} ficou de fora: '
-            '${aux.error.value.isNotEmpty ? aux.error.value : 'não abriu a transferência.'}');
-        continue;
-      }
-    }
-    readyCells.add(cell);
-  }
-  if (readyCells.isEmpty || !context.mounted) return;
-  showToast('Enviando para ${readyCells.length} destino(s). '
-      'A barra fica dentro de cada quadrado.');
-  final results = await _hub.sendClipboardToCells(
-    readyCells,
-    overwrite: chosen.overwrite,
-  );
-  if (!context.mounted) return;
-  final okCount = results.values.where((ok) => ok).length;
-  if (okCount == readyCells.length) {
-    showToast('Chegou em todos os $okCount destino(s).');
-  } else {
-    showToast('Chegou em $okCount de ${readyCells.length}. '
-        'Veja o aviso dentro do quadrado que falhou.');
-  }
+  // tela, nunca no meio do envio (build 48: mesmo caminho do
+  // envio automatico do arrasto/direito).
+  await _sendToCellsAutomatic(context,
+      sourceIndex: sourceIndex,
+      cells: chosen.cells,
+      overwrite: chosen.overwrite);
 }
 
 class _SendToAllChoice {
@@ -700,12 +822,18 @@ class _RemoteBrowserSheet extends StatefulWidget {
   final _BrowserMode mode;
   final String confirmLabel;
 
+  /// Build 48: marcar um item desmarca qualquer outro — a
+  /// folha do arrasto/direito transfere UMA pasta/arquivo, a
+  /// que ele pegou, nunca todas as da lista.
+  final bool singleItem;
+
   const _RemoteBrowserSheet({
     required this.title,
     required this.subtitle,
     required this.aux,
     required this.mode,
     required this.confirmLabel,
+    this.singleItem = false,
   });
 
   @override
@@ -719,6 +847,25 @@ class _RemoteBrowserSheetState extends State<_RemoteBrowserSheet> {
   bool _overwrite = false;
 
   MrAuxSession get _aux => widget.aux;
+
+  // Build 48: chave do item marcado. Caminho vazio (item sem
+  // caminho formatado) fazia TODAS as linhas parecerem
+  // marcadas ao marcar uma, porque a chave era a mesma ('').
+  String _keyFor(Entry entry) => entry.path.isNotEmpty
+      ? entry.path
+      : '${directoryPathForKey()}/${entry.entryType}/${entry.name}';
+  String directoryPathForKey() => _aux.currentRemoteDir;
+
+  void _toggleSelected(Entry entry, bool mark) {
+    setState(() {
+      if (!mark) {
+        _selected.remove(_keyFor(entry));
+        return;
+      }
+      if (widget.singleItem) _selected.clear();
+      _selected[_keyFor(entry)] = entry;
+    });
+  }
 
   @override
   void initState() {
@@ -882,7 +1029,7 @@ class _RemoteBrowserSheetState extends State<_RemoteBrowserSheet> {
                       itemBuilder: (context, index) {
                         final entry = entries[index];
                         final isDir = entry.isDirectory || entry.isDrive;
-                        final marked = _selected.containsKey(entry.path);
+                        final marked = _selected.containsKey(_keyFor(entry));
                         return ListTile(
                           dense: true,
                           leading: Icon(
@@ -909,13 +1056,8 @@ class _RemoteBrowserSheetState extends State<_RemoteBrowserSheet> {
                                       activeColor: MyTheme.accent,
                                       checkColor: Colors.black,
                                       onChanged: (value) =>
-                                          setState(() {
-                                        if (value == true) {
-                                          _selected[entry.path] = entry;
-                                        } else {
-                                          _selected.remove(entry.path);
-                                        }
-                                      }),
+                                          _toggleSelected(
+                                              entry, value == true),
                                     )
                                   : (isDir
                                       ? const Icon(Icons.chevron_right,
@@ -926,13 +1068,7 @@ class _RemoteBrowserSheetState extends State<_RemoteBrowserSheet> {
                               unawaited(_open(entry.path));
                             } else if (widget.mode ==
                                 _BrowserMode.selectItems) {
-                              setState(() {
-                                if (marked) {
-                                  _selected.remove(entry.path);
-                                } else {
-                                  _selected[entry.path] = entry;
-                                }
-                              });
+                              _toggleSelected(entry, !marked);
                             }
                           },
                         );
@@ -978,7 +1114,11 @@ class _RemoteBrowserSheetState extends State<_RemoteBrowserSheet> {
                   child: Text(
                     widget.mode == _BrowserMode.selectItems &&
                             _selected.isNotEmpty
-                        ? '${widget.confirmLabel} (${_selected.length})'
+                        ? (widget.singleItem
+                            ? '${widget.confirmLabel}: '
+                                '"${_selected.values.first.name}"'
+                            : '${widget.confirmLabel} '
+                                '(${_selected.length})')
                         : widget.confirmLabel,
                     style: const TextStyle(color: Colors.black),
                   ),
