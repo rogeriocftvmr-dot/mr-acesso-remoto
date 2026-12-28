@@ -213,6 +213,12 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     if (_ffi == ffi) return;
     _refreshTimer?.cancel();
     _ffi = ffi;
+    // Build 26: quadro ja chegou (textura desktop conta) =
+    // imagem viva, veu sai mesmo se o status atrasou.
+    if (ffi.imageModel.frameCount > 0) {
+      _everHadImage = true;
+      _status.value = DvrCellStatus.connected;
+    }
     if (_entry!.everHadImage ||
         _entry!.status.value == DvrCellStatus.connected) {
       _everHadImage = true;
@@ -234,6 +240,23 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     // com o padrao herdado e ficava preto/demorado no notebook.
     bind.sessionSetImageQuality(
         sessionId: ffi.sessionId, value: kRemoteImageQualityBalanced);
+    // Build 26: textura viva + tamanho registrado + aviso de
+    // primeira imagem rearmado, antes do quadro completo.
+    try {
+      ffi.textureModel.mrEnsureTexture(_spec.displayIndex);
+      final displays = ffi.ffiModel.pi.displays;
+      if (_spec.displayIndex < displays.length) {
+        bind.sessionSetSize(
+          sessionId: ffi.sessionId,
+          display: _spec.displayIndex,
+          width: displays[_spec.displayIndex].width,
+          height: displays[_spec.displayIndex].height,
+        );
+      }
+      bind.sessionOnWaitingForImageDialogShow(sessionId: ffi.sessionId);
+    } catch (e) {
+      debugPrint('MR quad: garantir textura falhou: $e');
+    }
     bind.sessionRefresh(sessionId: ffi.sessionId, display: _spec.displayIndex);
     // Se a primeira imagem nao veio, pede quadro novo algumas vezes
     // (2s, 5s, 10s) em vez de esperar preto ate o timeout de 60s.
@@ -524,11 +547,14 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
           ),
           if ((_status.value == DvrCellStatus.connecting ||
                   _status.value == DvrCellStatus.noProgress) &&
-              !_everHadImage)
+              !_everHadImage &&
+              (_entry?.ffi?.imageModel.frameCount ?? 0) == 0)
             Positioned.fill(
               child: IgnorePointer(
                 child: ColoredBox(
-                  color: MyTheme.hudPanel,
+                  // Build 26: veu translucido, nunca opaco — se a
+                  // imagem ja esta viva embaixo, ela aparece.
+                  color: MyTheme.hudPanel.withOpacity(0.55),
                   child: Center(
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
                       const CircularProgressIndicator(color: MyTheme.hudCyan),
