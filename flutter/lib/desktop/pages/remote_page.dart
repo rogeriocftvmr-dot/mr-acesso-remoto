@@ -189,6 +189,10 @@ class _RemotePageState extends State<RemotePage>
           connToken: bind.sessionGetConnToken(sessionId: _ffi.sessionId),
         );
       }
+      // Build 26: quadrado embutido nao registra atalho global
+      // nem dialogo da sessao principal — 3 quadrados montados
+      // sobrescreviam os registros da principal um a um.
+      if (widget.embedded) return;
       _ffi.canvasModel.activateLocalCursor();
       showKBLayoutTypeChooserIfNeeded(
           _ffi.ffiModel.pi.platform, _ffi.dialogManager);
@@ -241,8 +245,21 @@ class _RemotePageState extends State<RemotePage>
       // criacao falhar, o quadrado abre mesmo assim e o build
       // seguinte tenta de novo (getBodyForDesktop).
       try {
-        _ffi.textureModel.updateCurrentDisplay(
-            widget.display ?? _ffi.ffiModel.pi.currentDisplay);
+        // Build 26: textura morta recria; tamanho do monitor
+        // registrado no nucleo (quadro de tamanho diferente e
+        // descartado la e a telinha nunca aparece).
+        final display = widget.display ?? _ffi.ffiModel.pi.currentDisplay;
+        _ffi.textureModel.mrEnsureTexture(display);
+        final displays = _ffi.ffiModel.pi.displays;
+        if (display >= 0 && display < displays.length) {
+          bind.sessionSetSize(
+            sessionId: _ffi.sessionId,
+            display: display,
+            width: displays[display].width,
+            height: displays[display].height,
+          );
+        }
+        bind.sessionOnWaitingForImageDialogShow(sessionId: _ffi.sessionId);
       } catch (e) {
         debugPrint('MR quad: textura do quadrado falhou ao abrir: $e');
       }
@@ -259,7 +276,13 @@ class _RemotePageState extends State<RemotePage>
     });
     WakelockManager.enable(_uniqueKey);
 
-    _ffi.ffiModel.updateEventListener(sessionId, widget.id);
+    // Build 26: updateEventListener grava o callback GLOBAL de
+    // eventos; cada quadrado embutido sobrescrevia o da sessao
+    // principal. Embutido recebe evento pelo stream da sessao
+    // dele (pool), igual ao celular. Principal igual a antes.
+    if (!widget.embedded) {
+      _ffi.ffiModel.updateEventListener(sessionId, widget.id);
+    }
     _ffi.qualityMonitorModel.checkShowQualityMonitor(sessionId);
     _ffi.dialogManager.loadMobileActionsOverlayVisible();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1083,9 +1106,13 @@ class _RemotePageState extends State<RemotePage>
                       // sem evento de textura, sem primeira imagem,
                       // ate o vigia matar a sessao. No celular nao
                       // ha textura (rgba direto) e o quad funciona.
-                      _ffi.textureModel.updateCurrentDisplay(widget.embedded
-                          ? (widget.display ?? _ffi.ffiModel.pi.currentDisplay)
-                          : peerDisplay.value);
+                      if (widget.embedded) {
+                        _ffi.textureModel.mrEnsureTexture(widget.display ??
+                            _ffi.ffiModel.pi.currentDisplay);
+                      } else {
+                        _ffi.textureModel
+                            .updateCurrentDisplay(peerDisplay.value);
+                      }
                       return ImagePaint(
                         id: widget.id,
                         zoomCursor: _zoomCursor,
