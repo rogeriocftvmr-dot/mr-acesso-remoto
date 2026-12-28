@@ -267,6 +267,25 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
   Offset? _pendingTapPos;
   DateTime? _pendingTapAt;
   bool _rightClicked = false;
+  // Build 47 (video dele 27/12: selecionar nao funciona, botao
+  // direito nao abre o menu de copiar): segurar parado ARMA o
+  // direito, mas ele so sai ao SOLTAR parado. Se arrastar depois
+  // de segurar (mesmo passando de 1 s), o direito cancela e vira
+  // selecionar/arrastar pasta com o esquerdo apertado. Antes o
+  // direito disparava em 1000 ms e travava o arrasto (_rightClicked
+  // bloqueava o move): quem segurava um pouco mais nunca selecionava.
+  bool _rightArmed = false;
+  // Build 47: fila de botoes. O clique do nucleo vai SEM posicao
+  // (sendMouse so manda botao): a posicao e a do ultimo movimento
+  // que CHEGOU. Movimento e clique sem esperar um ao outro faziam
+  // o botao cair fora da setinha visivel. Agora toda acao de botao
+  // entra na fila: espera o movimento exato, depois aperta/solta,
+  // na ordem, sem atropelo entre apertar, arrastar e soltar.
+  Future<void> _buttonChain = Future<void>.value();
+  bool _pressPending = false;
+  void _enqueueButton(Future<void> Function() op) {
+    _buttonChain = _buttonChain.then((_) => op());
+  }
   double _scrollAccum = 0;
   // Build 40 (pedido dele 23/12, igual AnyDesk/TeamViewer):
   // pinca aproxima, tela acompanha o mouse ou fica fixa.
@@ -707,7 +726,13 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     // Build 39: cursor mais rapido, aceleracao pela velocidade
     // do dedo, sem timer/throttle — cada movimento manda na hora.
     final speed = deltaLocal.distance;
-    final gain = 2.4 + (speed > 18 ? 1.2 : (speed > 8 ? 0.6 : 0.0));
+    // Build 47: com o esquerdo APERTADO (selecionando caixa ou
+    // arrastando pasta) o ganho e 1:1 exato, igual mouse de
+    // verdade; o ganho 2,4 fazia a caixa/pasta passar do ponto.
+    // Sem botao, segue rapido para atravessar a tela (build 39).
+    final gain = _dragging
+        ? 1.0
+        : 2.4 + (speed > 18 ? 1.2 : (speed > 8 ? 0.6 : 0.0));
     final next = Offset(
       (current.dx + deltaLocal.dx / fit.width * remoteW * gain)
           .clamp(originX, originX + remoteW - 1),
@@ -719,12 +744,60 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _followCursor(next, fit, originX, originY, remoteW, remoteH);
   }
 
-  void _tapAtCursor(MouseButtons button) {
+  /// Build 47: posicao exata da setinha visivel (a que ele ve).
+  Offset? _exactCursorPos() {
+    final pos = _cursorRemotePos.value;
+    if (pos != null) return pos;
+    final off = _ffi?.cursorModel.offset;
+    if (off != null && off.dx > -9000 && off.dy > -9000) return off;
+    return null;
+  }
+
+  /// Build 47: botao EXATO na setinha. Espera o movimento ate a
+  /// ponta chegar e so depois aperta e solta, tudo na fila.
+  /// [finger] so no toque direto (clica onde tocou, deslocado).
+  void _tapExact(MouseButtons button, {Offset? finger, int times = 1}) {
     final ffi = _ffi;
     if (ffi == null) return;
-    final pos = _cursorRemotePos.value;
-    if (pos != null) ffi.inputModel.moveMouse(pos.dx, pos.dy);
-    ffi.inputModel.tap(button);
+    if (finger != null && !_mouseMode) _moveCursorToFinger(finger);
+    final pos = _exactCursorPos();
+    _enqueueButton(() async {
+      if (pos != null) await ffi.inputModel.moveMouse(pos.dx, pos.dy);
+      for (var i = 0; i < times; i++) {
+        await ffi.inputModel.tap(button);
+      }
+    });
+  }
+
+  void _tapAtCursor(MouseButtons button) => _tapExact(button);
+
+  /// Build 47: apertar o esquerdo exato no inicio da selecao/
+  /// arrasto da pasta. Enquanto o apertar nao sai, o cursor fica
+  /// congelado no ponto inicial (o move nao anda), para a caixa
+  /// nascer onde a setinha esta e nao alguns pixels depois.
+  void _pressLeftExact(Offset down) {
+    final ffi = _ffi;
+    if (ffi == null) return;
+    if (!_mouseMode) _moveCursorToFinger(down);
+    final pos = _exactCursorPos();
+    _pressPending = true;
+    _enqueueButton(() async {
+      if (pos != null) await ffi.inputModel.moveMouse(pos.dx, pos.dy);
+      await ffi.inputModel.tapDown(MouseButtons.left);
+      _pressPending = false;
+    });
+  }
+
+  /// Build 47: soltar exato no ponto final, depois do apertar
+  /// na fila (soltar rapido nao passa na frente do apertar).
+  void _releaseLeftExact() {
+    final ffi = _ffi;
+    if (ffi == null) return;
+    final pos = _exactCursorPos();
+    _enqueueButton(() async {
+      if (pos != null) await ffi.inputModel.moveMouse(pos.dx, pos.dy);
+      await ffi.inputModel.tapUp(MouseButtons.left);
+    });
   }
 
   /// Teclado pela barra: abre em tela cheia primeiro, se preciso.
@@ -813,17 +886,14 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     // Build 45 (video dele 27/12): no modo mouse o cursor
     // CONTINUA onde esta e o clique sai nele; so no toque
     // direto o clique vai para onde o dedo tocou.
-    if (!_mouseMode) _moveCursorToFinger(pos);
-    _ffi?.inputModel.tap(MouseButtons.left);
-    _ffi?.inputModel.tap(MouseButtons.left);
+    // Build 47: os dois cliques colados e exatos na setinha.
+    _tapExact(MouseButtons.left, finger: pos, times: 2);
   }
 
   /// Clique do toque simples (no cursor, no modo mouse; onde
   /// tocou, no toque direto).
-  void _clickAtTap(Offset pos) {
-    if (!_mouseMode) _moveCursorToFinger(pos);
-    _ffi?.inputModel.tap(MouseButtons.left);
-  }
+  void _clickAtTap(Offset pos) =>
+      _tapExact(MouseButtons.left, finger: pos);
 
   /// Dispara já o clique do toque pendente (build 32): usado quando
   /// o gesto seguinte prova que não era dois toques — toque longe,
@@ -854,9 +924,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       _longPressTimer?.cancel();
       _holdArmTimer?.cancel();
       _holdArmed = false;
+      _rightArmed = false;
       _discardPendingTap();
       if (_dragging) {
-        _ffi?.inputModel.tapUp(MouseButtons.left);
+        _releaseLeftExact();
         _dragging = false;
       }
       _scrollAccum = 0;
@@ -873,6 +944,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _dragging = false;
     _moved = false;
     _rightClicked = false;
+    _rightArmed = false;
     _holdArmed = false;
     _doubleConsumed = false;
     _singleTapTimer?.cancel();
@@ -913,10 +985,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       if (!mounted || _moved || _dragging || _pointers.length != 1) {
         return;
       }
-      _rightClicked = true;
-      final down = _downPos;
-      if (down != null && !_mouseMode) _moveCursorToFinger(down);
-      _ffi?.inputModel.tap(MouseButtons.right);
+      // Build 47: so ARMA o direito. Soltar parado = direito
+      // exato na setinha (abre o menu de copiar). Arrastar =
+      // cancela o direito e seleciona/arrasta (ver move).
+      _rightArmed = true;
     });
   }
 
@@ -996,16 +1068,25 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
       _moved = true;
       _longPressTimer?.cancel();
       if (!_holdArmed) _holdArmTimer?.cancel();
+      // Build 47: arrastou depois de segurar = selecionar, nao
+      // direito, mesmo se ja passou de 1 s segurando.
+      _rightArmed = false;
     }
-    if (_rightClicked || _doubleConsumed) return;
+    if (_doubleConsumed) return;
     // Build 42: so seleciona/arrasta com botao apertado quem
     // segurou o dedo parado 650 ms ANTES de mexer (_holdArmed).
+    // Build 47: apertar exato na setinha, na fila, cursor
+    // congelado ate o apertar sair.
     if (!_dragging && _moved && _holdArmed) {
       _longPressTimer?.cancel();
-      if (!_mouseMode) _moveCursorToFinger(down);
-      _ffi?.inputModel.tapDown(MouseButtons.left);
       _dragging = true;
+      _pressLeftExact(down);
+      return;
     }
+    if (_pressPending) return;
+    // Build 47: dentro da folga do toque o mouse NAO deriva no
+    // modo mouse (a deriva tirava o clique/selecao da setinha).
+    if (_mouseMode && !_moved && !_dragging) return;
     // Build 45: modo mouse = trackpad de verdade. Arrastar
     // anda o cursor PELO DESLOCAMENTO do dedo a partir de
     // onde ele ja estava (_moveCursorBy existia desde a 39
@@ -1036,7 +1117,11 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     final quick = at != null &&
         DateTime.now().difference(at) <= _tapMaxDuration;
     if (_dragging) {
-      _ffi?.inputModel.tapUp(MouseButtons.left);
+      _releaseLeftExact();
+    } else if (_rightArmed && still && !_doubleConsumed) {
+      // Build 47: segurou parado e soltou = botao direito exato
+      // na setinha, abre o menu (copiar) onde ele esta vendo.
+      _tapExact(MouseButtons.right, finger: down);
     } else if (!_moved && still && quick && !_rightClicked &&
         !_doubleConsumed) {
       // Build 42: toque curto clica NA HORA, onde tocou, e
@@ -1051,6 +1136,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _dragging = false;
     _moved = false;
     _holdArmed = false;
+    _rightArmed = false;
     _doubleConsumed = false;
     _downPos = null;
     _downAt = null;
@@ -1062,9 +1148,10 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _longPressTimer?.cancel();
     _holdArmTimer?.cancel();
     _holdArmed = false;
+    _rightArmed = false;
     _doubleConsumed = false;
     if (_dragging) {
-      _ffi?.inputModel.tapUp(MouseButtons.left);
+      _releaseLeftExact();
       _dragging = false;
     }
     // Build 38: gesto interrompido nao clica nada.
@@ -1124,8 +1211,8 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     final moved = (event.localPosition - down).distance > _tapSlop;
     if (moved && !_gridHoldArmed) _gridHoldTimer?.cancel();
     if (!_gridDragging && moved && _gridHoldArmed) {
-      _moveCursorToFinger(down);
-      _ffi?.inputModel.tapDown(MouseButtons.left);
+      // Build 47: apertar exato na fila (grade/geometria iguais).
+      _pressLeftExact(down);
       _gridDragging = true;
     }
     _moveCursorToFinger(event.localPosition);
@@ -1137,7 +1224,7 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
     _gridHoldTimer?.cancel();
     _gridHoldArmed = false;
     if (_gridDragging) {
-      _ffi?.inputModel.tapUp(MouseButtons.left);
+      _releaseLeftExact();
       _gridDragging = false;
     }
     final down = _gridDownPos;
