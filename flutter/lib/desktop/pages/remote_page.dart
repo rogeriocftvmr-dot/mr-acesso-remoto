@@ -80,6 +80,26 @@ class RemotePage extends StatefulWidget {
 
   FFI get ffi => (_lastState.value! as _RemotePageState)._ffi;
 
+  // Build 27: teclado deterministico no quad desktop. O grab
+  // nativo e global (setCurSessionId) e cada pagina tinha
+  // autofocus: o ultimo quadrado a montar ficava com o teclado,
+  // mesmo em Conectando, e nao dava para escrever. Registro das
+  // paginas vivas: focar uma desfoca as outras e entrega o grab
+  // so para ela (mouse em cima/clicou = escreve ali).
+  static final Map<SessionID, _RemotePageState> _mrStates = {};
+
+  static void mrFocusSession(SessionID sessionId) {
+    final target = _mrStates[sessionId];
+    if (target == null || !target.mounted) return;
+    for (final entry in _mrStates.entries) {
+      if (entry.key != sessionId && entry.value.mounted) {
+        entry.value._ffi.inputModel.enterOrLeave(false);
+      }
+    }
+    target._rawKeyFocusNode.requestFocus();
+    target._ffi.inputModel.enterOrLeave(true);
+  }
+
   void releaseMacOSInputForTabTransfer() {
     if (!isMacOS) return;
     // Release before removing the source tab. Its delayed disposal must not
@@ -164,6 +184,7 @@ class _RemotePageState extends State<RemotePage>
     super.initState();
     MrUpdateService.sessionStarted();
     _ffi = widget.existingFfi ?? FFI(widget.sessionId);
+    RemotePage._mrStates[_ffi.sessionId] = this;
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
@@ -599,6 +620,14 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowFocus() {
     super.onWindowFocus();
+    // Build 27: com o quad aberto, quem manda no teclado e o
+    // quadrado sob o mouse. A sessao principal (por baixo) e os
+    // outros quadrados nao pedem foco ao voltar para a janela:
+    // era a disputa que deixava o teclado morto/pesado.
+    if (widget.embedded) return;
+    if (RemotePage._mrStates.values.any((s) => s.widget.embedded)) {
+      return;
+    }
     // See [onWindowBlur].
     if (isWindows || isMacOS) {
       _isWindowBlur = false;
@@ -737,6 +766,7 @@ class _RemotePageState extends State<RemotePage>
 
   @override
   Future<void> dispose() async {
+    _mrUnregister();
     MrUpdateService.sessionEnded();
     final closeSession = widget.existingFfi != null
         ? false
@@ -804,6 +834,14 @@ class _RemotePageState extends State<RemotePage>
     }
   }
 
+  // Build 27: sair do registro ao desmontar (dispose fica no
+  // metodo async abaixo; este gancho e chamado de la).
+  void _mrUnregister() {
+    if (RemotePage._mrStates[_ffi.sessionId] == this) {
+      RemotePage._mrStates.remove(_ffi.sessionId);
+    }
+  }
+
   Widget emptyOverlay() => BlockableOverlay(
         /// the Overlay key will be set with _blockableOverlayState in BlockableOverlay
         /// see override build() in [BlockableOverlay]
@@ -839,6 +877,8 @@ class _RemotePageState extends State<RemotePage>
           Container(
               color: kColorCanvas,
               child: RawKeyFocusScope(
+                  // Build 27: embutido nao rouba foco ao montar.
+                  autofocus: !widget.embedded,
                   focusNode: _rawKeyFocusNode,
                   onFocusChange: (bool imageFocused) {
                     debugPrint(
@@ -1106,10 +1146,13 @@ class _RemotePageState extends State<RemotePage>
                       // sem evento de textura, sem primeira imagem,
                       // ate o vigia matar a sessao. No celular nao
                       // ha textura (rgba direto) e o quad funciona.
-                      if (widget.embedded) {
-                        _ffi.textureModel.mrEnsureTexture(widget.display ??
-                            _ffi.ffiModel.pi.currentDisplay);
-                      } else {
+                      // Build 27: build nao garante textura.
+                      // mrEnsureTexture aqui rodava a cada
+                      // rebuild e, com a textura dada como morta
+                      // por engano, destruia/recriava em ciclo:
+                      // Conectando eterno e pesado. Garantia fica
+                      // na adocao (pool) e na montagem da pagina.
+                      if (!widget.embedded) {
                         _ffi.textureModel
                             .updateCurrentDisplay(peerDisplay.value);
                       }
