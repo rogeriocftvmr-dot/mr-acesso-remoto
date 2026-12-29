@@ -19,11 +19,20 @@ class RawKeyFocusScope extends StatelessWidget {
   final InputModel inputModel;
   final Widget child;
 
+  // Build 27: quadrado embutido do quad desktop NAO rouba o foco
+  // ao montar. Eram 3 quadrados + sessao principal com autofocus:
+  // o ultimo a montar ficava com o teclado (sessao ainda em
+  // Conectando) e nao dava para escrever nada. Quem foca e o
+  // quadrado onde o mouse esta/clicou. Padrao true: celular e
+  // sessao normal iguais.
+  final bool autofocus;
+
   RawKeyFocusScope({
     this.focusNode,
     this.onFocusChange,
     required this.inputModel,
     required this.child,
+    this.autofocus = true,
   });
 
   @override
@@ -33,9 +42,9 @@ class RawKeyFocusScope extends StatelessWidget {
     // FIXME: On Windows, `AltGr` will generate `Alt` and `Control` key events,
     // while `Alt` and `Control` are separated key events for en-US input method.
     return FocusScope(
-        autofocus: true,
+        autofocus: autofocus,
         child: Focus(
-            autofocus: true,
+            autofocus: autofocus,
             canRequestFocus: true,
             focusNode: focusNode,
             onFocusChange: onFocusChange,
