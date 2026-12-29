@@ -84,6 +84,7 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
   FFI? _ffi;
   Timer? _progressTimer;
   Worker? _selectedWorker;
+  Worker? _focusedWorker;
   Worker? _entryWorker;
   final Rx<DvrCellStatus> _status = DvrCellStatus.connecting.obs;
   bool _audioMutedByQuad = false;
@@ -179,6 +180,16 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
         _muteAudio(ffi);
       }
     });
+    // Build 27: ritmo segue o foco de verdade. Antes setPerfMode
+    // so era chamado no bind: quadrado escondido em Offstage
+    // decodificava visivel para sempre e o ampliado nao ganhava
+    // ritmo cheio — pesado. Escondido = ritmo de pool.
+    _focusedWorker = ever<int?>(_model.focusedIndex, (focused) {
+      _entry?.setPerfMode(
+        focused: focused == widget.index,
+        visible: focused == null || focused == widget.index,
+      );
+    });
   }
 
   @override
@@ -186,6 +197,7 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     MrQuadTransferHub.instance.unregisterCell(widget.index);
     _progressTimer?.cancel();
     _selectedWorker?.dispose();
+    _focusedWorker?.dispose();
     _entryWorker?.dispose();
     _refreshTimer?.cancel();
     // Devolve viva ao pool: reabrir o quad adota a mesma.
@@ -240,40 +252,25 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
     // com o padrao herdado e ficava preto/demorado no notebook.
     bind.sessionSetImageQuality(
         sessionId: ffi.sessionId, value: kRemoteImageQualityBalanced);
-    // Build 26: textura viva + tamanho registrado + aviso de
-    // primeira imagem rearmado, antes do quadro completo.
-    try {
-      ffi.textureModel.mrEnsureTexture(_spec.displayIndex);
-      final displays = ffi.ffiModel.pi.displays;
-      if (_spec.displayIndex < displays.length) {
-        bind.sessionSetSize(
-          sessionId: ffi.sessionId,
-          display: _spec.displayIndex,
-          width: displays[_spec.displayIndex].width,
-          height: displays[_spec.displayIndex].height,
-        );
-      }
-      bind.sessionOnWaitingForImageDialogShow(sessionId: ffi.sessionId);
-    } catch (e) {
-      debugPrint('MR quad: garantir textura falhou: $e');
-    }
-    bind.sessionRefresh(sessionId: ffi.sessionId, display: _spec.displayIndex);
-    // Se a primeira imagem nao veio, pede quadro novo algumas vezes
-    // (2s, 5s, 10s) em vez de esperar preto ate o timeout de 60s.
+    // Build 27: textura/tamanho/rearme ja foram garantidos ao
+    // adotar (pool) e ao montar a pagina. Repetir aqui + refresh
+    // a cada 2 s por 15 vezes em 3 quadrados era tempestade de
+    // keyframe: pesado, demorado, host engasgado. Um quadro
+    // completo pelo pool (com freio de repeticao) e, se a
+    // primeira imagem nao veio, so mais dois pedidos espacados.
+    _entry?.requestRefresh();
     var tentativas = 0;
-    _refreshTimer = Timer.periodic(const Duration(seconds: 2), (t) {
+    _refreshTimer = Timer.periodic(const Duration(seconds: 6), (t) {
       tentativas++;
-      // FFI trocou de novo: este vigia e da sessao velha, para.
       if (_ffi != ffi) {
         t.cancel();
         return;
       }
-      if (_everHadImage || !mounted || tentativas > 15) {
+      if (_everHadImage || !mounted || tentativas > 2) {
         t.cancel();
         return;
       }
-      bind.sessionRefresh(
-          sessionId: ffi.sessionId, display: _spec.displayIndex);
+      _entry?.requestRefresh();
     });
     ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       MrSiblingTokens.remember(
@@ -334,19 +331,18 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
       final selected = _isSelected;
       return MouseRegion(
         onEnter: (_) {
-          _model.selectedIndex.value = widget.index;
+          // Build 27: so muda se mudou (cada mudanca remonta os
+          // 4 quadrados) e o teclado vai para ESTE quadrado:
+          // mouse em cima = escrever aqui, igual mouse normal.
+          if (_model.selectedIndex.value != widget.index) {
+            _model.selectedIndex.value = widget.index;
+          }
           final ffi = _ffi;
-          if (ffi != null) _unmuteAudio(ffi);
+          if (ffi != null) {
+            desktop_remote.RemotePage.mrFocusSession(ffi.sessionId);
+          }
         },
-        child: GestureDetector(
-          // 2 cliques amplia/volta. A sessão NÃO reconecta: a página
-          // mantém os outros quadrados montados em Offstage e a
-          // GlobalKey preserva este estado na troca de lugar.
-          onDoubleTap: () {
-            _model.focusedIndex.value =
-                _isFocused ? null : widget.index;
-          },
-          child: Container(
+        child: Container(
             decoration: BoxDecoration(
               color: MyTheme.hudPanel,
               border: Border.all(
@@ -359,13 +355,30 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
             ),
             child: Column(
               children: [
+                // Build 27: 2 cliques so no corpo. Na mini-barra,
+                // clique duplo em trocar/fechar tambem ampliava e
+                // abria folha empilhada — parecia que nao fechava.
                 _buildMiniBar(),
-                Expanded(child: _buildBody()),
+                Expanded(
+                  child: GestureDetector(
+                    onDoubleTap: () {
+                      _model.focusedIndex.value =
+                          _isFocused ? null : widget.index;
+                    },
+                    onTapDown: (_) {
+                      final ffi = _ffi;
+                      if (ffi != null) {
+                        desktop_remote.RemotePage.mrFocusSession(
+                            ffi.sessionId);
+                      }
+                    },
+                    child: _buildBody(),
+                  ),
+                ),
               ],
             ),
           ),
-        ),
-      );
+        );
     });
   }
 
