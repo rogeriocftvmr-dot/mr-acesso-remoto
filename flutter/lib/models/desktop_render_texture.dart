@@ -20,12 +20,15 @@ class _PixelbufferTexture {
   // Build 26: quando a criacao comecou, para saber se ela morreu
   // (id nunca chegou) sem atropelar criacao em andamento.
   DateTime? _createdAt;
-  bool get mrDead =>
-      _id == null || _id == -1
-          ? (_createdAt != null &&
-              DateTime.now().difference(_createdAt!) >
-                  const Duration(seconds: 3))
-          : false;
+  // Build 27: morta so quando a criacao FALHOU de verdade
+  // (callback voltou -1). Antes "id ainda nao chegou ha 3 s"
+  // contava como morta: mrEnsureTexture era chamado a cada
+  // build e destruia/recriava a textura em ciclo, desregistrando
+  // do nucleo (registerPixelbufferTexture 0) — quadrado preso em
+  // Conectando e programa pesado. Criacao pendente nao e morta.
+  bool _createFailed = false;
+  bool get mrDead => _createFailed;
+  bool get mrAlive => _id != null && _id != -1;
 
   final textureRenderer = TextureRgbaRenderer();
 
@@ -39,6 +42,7 @@ class _PixelbufferTexture {
 
     textureRenderer.createTexture(_textureKey).then((id) async {
       _id = id;
+      if (id == -1) _createFailed = true;
       if (id != -1) {
         ffi.textureModel.setRgbaTextureId(display: d, id: id);
         final ptr = await textureRenderer.getTexturePtr(_textureKey);
@@ -75,11 +79,13 @@ class _GpuTexture {
   int? _id;
   int? _output;
   DateTime? _createdAt;
-  bool get mrDead =>
-      support &&
-      (_id == null || _output == null) &&
-      _createdAt != null &&
-      DateTime.now().difference(_createdAt!) > const Duration(seconds: 3);
+  // Build 27: idem pixelbuffer — output ainda null NAO e textura
+  // morta. Era o ciclo destruir/recriar a cada build depois de
+  // 3 s: registerGpuTexture(0) derrubava o stream, a primeira
+  // imagem nunca pousava e o quad ficava so carregando, pesado.
+  bool _createFailed = false;
+  bool get mrDead => support && _createFailed;
+  bool get mrAlive => _id != null;
 
   int get display => _display;
 
@@ -95,6 +101,7 @@ class _GpuTexture {
 
       gpuTextureRenderer.registerTexture().then((id) async {
         _id = id;
+        if (id == null) _createFailed = true;
         if (id != null) {
           _textureId = id;
           ffi.textureModel.setGpuTextureId(display: d, id: id);
@@ -107,6 +114,7 @@ class _GpuTexture {
               "create gpu texture: peerId: ${ffi.id} display:$_display, textureId:$id, output:$output");
         }
       }, onError: (err) {
+        _createFailed = true;
         debugPrint("Failed to register gpu texture:$err");
       });
     }
@@ -250,22 +258,49 @@ class TextureModel {
   /// vivo. Morta ha mais de 3 s: destroi, tira do mapa e cria
   /// de novo; registrar de novo tambem rearma o aviso de
   /// primeira imagem no nucleo.
+  // Build 27: ultima garantia por monitor, para nao repetir
+  // trabalho a cada build/chamada (pool + pagina + quadrado
+  // chamavam os tres na abertura).
+  final Map<int, DateTime> _mrEnsuredAt = {};
+
   void mrEnsureTexture(int display) {
     if (isWeb) return;
     final ffi = parent.target;
     if (ffi == null) return;
     final pixel = _pixelbufferRenderTextures[display];
+    final gpu = _gpuRenderTextures[display];
+    // Textura viva ou criando: nao mexe. Destruir/recriar aqui
+    // desregistra do nucleo e mata o stream do quadrado.
+    final aliveOrCreating = (pixel != null && !pixel.mrDead) ||
+        (gpu != null && !gpu.mrDead);
+    if (aliveOrCreating) return;
+    final last = _mrEnsuredAt[display];
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 2)) {
+      return;
+    }
+    _mrEnsuredAt[display] = DateTime.now();
     if (pixel != null && pixel.mrDead) {
       pixel.destroy(true, ffi);
       _pixelbufferRenderTextures.remove(display);
       _control.remove(display);
     }
-    final gpu = _gpuRenderTextures[display];
     if (gpu != null && gpu.mrDead) {
       gpu.destroy(true, ffi);
       _gpuRenderTextures.remove(display);
     }
-    updateCurrentDisplay(display);
+    // Cria so a deste monitor, sem updateCurrentDisplay: ele
+    // removia as texturas dos outros monitores a cada chamada.
+    if (!_pixelbufferRenderTextures.containsKey(display)) {
+      final renderTexture = _PixelbufferTexture();
+      _pixelbufferRenderTextures[display] = renderTexture;
+      renderTexture.create(display, ffi.sessionId, ffi);
+    }
+    if (!_gpuRenderTextures.containsKey(display)) {
+      final renderTexture = _GpuTexture();
+      _gpuRenderTextures[display] = renderTexture;
+      renderTexture.create(display, ffi.sessionId, ffi);
+    }
   }
 
   onRemotePageDispose(bool closeSession) async {
