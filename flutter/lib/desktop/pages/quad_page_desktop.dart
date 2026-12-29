@@ -76,6 +76,16 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
   /// ampliar/voltar mantém a mesma chave e a sessão não reconecta.
   final Map<String, GlobalKey> _cellKeys = {};
 
+  // Build 27: folha de escolha nunca empilha. Clique duplo no
+  // quadrado vazio/trocar abria folha sobre folha: cada voltar
+  // fechava so uma e parecia que o quad nao fechava.
+  bool _chooserOpen = false;
+
+  /// Fecha o quad de verdade, sempre, da barra de cima.
+  void _closeQuad() {
+    Navigator.of(context, rootNavigator: true).pop();
+  }
+
   GlobalKey _keyFor(int index, QuadSlotSpec spec) {
     final id =
         'quad-pc-$index-${spec.peerId}-${spec.displayIndex}-${_model.nonces[index]}';
@@ -164,7 +174,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                 if (_model.focusedIndex.value != null) {
                   _model.focusedIndex.value = null;
                 } else {
-                  Navigator.of(context).pop();
+                  _closeQuad();
                 }
               },
             ),
@@ -229,6 +239,15 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            // Build 27: fechar visivel, com texto, no canto. Antes
+            // so a setinha pequena e o item escondido nas
+            // Configuracoes: ele relatou que nao fecha o quadro.
+            TextButton.icon(
+              onPressed: _closeQuad,
+              icon: const Icon(Icons.close, color: Colors.white),
+              label: const Text('Fechar quad',
+                  style: TextStyle(color: Colors.white)),
+            ),
           ],
         );
       }),
@@ -278,7 +297,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
             focused != null ? null : (_model.selectedIndex.value ?? 0);
         break;
       case 'voltar':
-        Navigator.of(context).pop();
+        _closeQuad();
         break;
     }
   }
@@ -392,19 +411,44 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
   /// cadastrados (mesmo cadastro do Painel DVR). Escolher remonta só
   /// este quadrado; os outros não são tocados.
   Future<void> _openChooser(int index) async {
+    if (_chooserOpen) return;
+    _chooserOpen = true;
+    try {
+      await _openChooserInner(index);
+    } finally {
+      _chooserOpen = false;
+    }
+  }
+
+  Future<void> _openChooserInner(int index) async {
     final chosen = await showModalBottomSheet<QuadSlotSpec>(
       context: context,
       backgroundColor: const Color(0xFF1A1A1A),
+      // Build 27: folha fecha arrastando, tocando fora ou no
+      // Fechar dela; nunca cobre o quad inteiro (print dele:
+      // metade da tela coberta, sem botao de fechar).
+      isDismissible: true,
+      enableDrag: true,
+      showDragHandle: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.6,
+      ),
       builder: (context) {
         return SafeArea(
           child: ListView(
             shrinkWrap: true,
             children: [
-              const ListTile(
-                title: Text(
+              ListTile(
+                title: const Text(
                   'Escolher tela deste quadrado',
                   style: TextStyle(
                       color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+                trailing: TextButton.icon(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close, color: Colors.white),
+                  label: const Text('Fechar',
+                      style: TextStyle(color: Colors.white)),
                 ),
               ),
               for (var m = 0; m < widget.displayCount; m++)
