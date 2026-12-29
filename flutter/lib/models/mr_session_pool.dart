@@ -667,9 +667,23 @@ class MrWarmSession {
   /// Build 30: pede o quadro completo agora. Abrir em tela cheia
   /// mudava a qualidade e a tela ficava preta esperando o próximo
   /// movimento no cliente; com o pedido, a imagem volta na hora.
+  DateTime? _lastRefreshAt;
+
   void requestRefresh() {
     final ffi = _ffi;
     if (ffi == null || _closed) return;
+    // Build 27: um quadro completo por vez. Abrir o quad pedia
+    // refresh no pool, na pagina, no quadrado e no bind — 4
+    // keyframes de monitor inteiro por quadrado ao mesmo tempo:
+    // pesado e demorado. Pedido repetido em menos de 1,2 s e o
+    // mesmo quadro, nao pede de novo.
+    final now = DateTime.now();
+    if (_lastRefreshAt != null &&
+        now.difference(_lastRefreshAt!) <
+            const Duration(milliseconds: 1200)) {
+      return;
+    }
+    _lastRefreshAt = now;
     final pi = ffi.ffiModel.pi;
     final target = pi.currentDisplay >= 0 &&
             pi.currentDisplay < pi.displays.length
@@ -779,10 +793,20 @@ class MrSessionPool {
     final count = displayCount < 1
         ? 1
         : (displayCount > maxPerPeer ? maxPerPeer : displayCount);
-    // Todos ao mesmo tempo, sem escalonar: cada irmã vai direto pela
-    // rota que a principal já provou (relay ou direto).
+    // Build 27 (desktop): escalona as irmas 700 ms uma da outra.
+    // Tres logins + tres keyframes de monitor inteiro no mesmo
+    // instante da primeira imagem da principal deixavam o
+    // programa pesado e a sessao normal lenta de escrever.
+    // Celular igual a antes (grade viva aprovada, sem mexer).
     for (var display = 0; display < count; display++) {
-      _ensure(peerId, display, connToken);
+      if (MrWarmSession._isDesktop && display > 0) {
+        final d = display;
+        Timer(Duration(milliseconds: 700 * d), () {
+          _ensure(peerId, d, connToken);
+        });
+      } else {
+        _ensure(peerId, display, connToken);
+      }
     }
   }
 
