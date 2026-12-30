@@ -572,6 +572,12 @@ class _DvrMobileCellState extends State<DvrMobileCell> {
         entry.requestRefresh();
       } else {
         entry.muteAudio();
+        // Build 49: voltando para a grade (ninguem em tela
+        // cheia), quadro completo novo em TODOS os quadrados.
+        // Quem ficou escondido atras da tela cheia/teclado
+        // decodificava devagar e podia voltar preto (monitor 3)
+        // sem quadro novo para repintar no tamanho da grade.
+        if (!_hidden) entry.requestRefresh();
       }
     } catch (e) {
       debugPrint('MR DVR: política de foco falhou: $e');
