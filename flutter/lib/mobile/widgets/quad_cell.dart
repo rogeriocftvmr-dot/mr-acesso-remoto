@@ -604,6 +604,12 @@ class _QuadCellState extends State<QuadCell> {
         entry.requestRefresh();
       } else {
         entry.muteAudio();
+        // Build 49: voltando para a grade (ninguem em tela
+        // cheia), quadro completo novo em TODOS os quadrados.
+        // Quem ficou escondido atras da tela cheia/teclado
+        // decodificava devagar e podia voltar preto (monitor 3)
+        // sem quadro novo para repintar no tamanho da grade.
+        if (!_hidden) entry.requestRefresh();
       }
     } catch (e) {
       // Foco nunca pode derrubar a pintura: registra e segue com a
