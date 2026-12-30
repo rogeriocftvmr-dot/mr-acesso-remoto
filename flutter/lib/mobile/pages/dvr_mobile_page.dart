@@ -282,30 +282,21 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
 
   @override
   Widget build(BuildContext context) {
+    // Build 49: mesma regra do quad — corpo nao encolhe no
+    // automatico; so o quadro em tela cheia reserva a faixa do
+    // teclado e os escondidos mantem o retangulo da grade.
+    final keyboardInset = MediaQuery.of(context).viewInsets.bottom;
     return WillPopScope(
       onWillPop: () async {
         _voltar();
         return false;
       },
       child: Scaffold(
+        resizeToAvoidBottomInset: false,
         backgroundColor: MyTheme.hudBg,
-        floatingActionButton: _showBar
-            ? null
-            : FloatingActionButton(
-                mini: true,
-                // Build 38: sem faixa/botao azul sobre a imagem
-                // (pedido dele: "podia ser transparente").
-                backgroundColor: Colors.transparent,
-                elevation: 0,
-                tooltip: 'Mostrar barra de funções',
-                onPressed: () => setState(() => _showBar = true),
-                child: const Icon(Icons.expand_less,
-                    color: Colors.white70,
-                    shadows: [Shadow(color: Colors.black87, blurRadius: 4)]),
-              ),
-        // Build 30: barra de funções igual à da sessão única e à
-        // do quad, também no Painel DVR.
-        bottomNavigationBar: _showBar ? _buildFunctionBar() : null,
+        // Build 49: barra flutuando acima do teclado (antes era
+        // bottomNavigationBar: com o corpo encolhendo, a grade
+        // inteira mudava de tamanho com o teclado aberto).
         // Build 33: tela limpa ao abrir — sem cabeçalho em cima
         // (logo, nome, "ao vivo" saíram; pedido do Rogério no
         // teste de 19/12). A grade/tela cheia ocupa a altura toda
@@ -313,7 +304,34 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
         // Logar todos moram na barra de baixo (e seguem no Mais
         // opções); a contagem "ao vivo" virou subtítulo do item
         // Clientes no Mais opções.
-        body: SafeArea(child: _buildGrid()),
+        body: Stack(
+          children: [
+            SafeArea(child: _buildGrid(keyboardInset)),
+            // Build 49: barra sempre visivel ao acessar; recolher
+            // so na mao, setinha solida recuperavel acima do
+            // teclado (antes a setinha transparente sumia na
+            // imagem clara e ficava atras do teclado).
+            if (_showBar)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: keyboardInset,
+                child: _buildFunctionBar(),
+              ),
+            if (!_showBar)
+              Positioned(
+                right: 12,
+                bottom: keyboardInset + 12,
+                child: FloatingActionButton(
+                  mini: true,
+                  backgroundColor: MyTheme.hudCyan,
+                  tooltip: 'Mostrar barra de funções',
+                  onPressed: () => setState(() => _showBar = true),
+                  child: Icon(Icons.expand_less, color: MyTheme.hudBg),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -751,7 +769,7 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
     );
   }
 
-  Widget _buildGrid() {
+  Widget _buildGrid([double keyboardInset = 0]) {
     return Obx(() {
       final slots = _model.slots;
       final focusedId = _model.focusedCellId.value;
@@ -777,9 +795,16 @@ class _DvrMobilePageState extends State<DvrMobilePage> {
             children: [
               for (var i = 0; i < slots.length; i++)
                 Positioned.fromRect(
+                  // Build 49: tela cheia reserva a faixa do
+                  // teclado; escondido mantem retangulo da grade.
                   rect: focusedId != null &&
                           slots[i].client.id == focusedId
-                      ? Offset.zero & area
+                      ? Rect.fromLTWH(
+                          0,
+                          0,
+                          area.width,
+                          (area.height - keyboardInset)
+                              .clamp(0.0, area.height))
                       : Rect.fromLTWH(
                           (i % columns) * cellW,
                           (i ~/ columns) * cellH,
