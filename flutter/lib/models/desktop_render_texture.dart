@@ -46,10 +46,21 @@ class _PixelbufferTexture {
       if (id != -1) {
         ffi.textureModel.setRgbaTextureId(display: d, id: id);
         final ptr = await textureRenderer.getTexturePtr(_textureKey);
+        // Build 28: ptr 0 nao registra nada no nucleo; sem marcar
+        // falha, a textura parecia viva e o quadrado ficava em
+        // Conectando para sempre.
+        if (ptr == 0) {
+          _createFailed = true;
+          return;
+        }
         platformFFI.registerPixelbufferTexture(sessionId, display, ptr);
         debugPrint(
             "create pixelbuffer texture: peerId: ${ffi.id} display:$_display, textureId:$id, texturePtr:$ptr");
       }
+    }, onError: (err) {
+      // Build 28: erro na criacao tambem e falha explicita.
+      _createFailed = true;
+      debugPrint("Failed to create pixelbuffer texture:$err");
     });
   }
 
@@ -109,6 +120,11 @@ class _GpuTexture {
           _output = output;
           if (output != null) {
             platformFFI.registerGpuTexture(sessionId, d, output);
+          } else {
+            // Build 28: id chegou mas output null = nunca registra
+            // no nucleo. Antes parecia viva (mrAlive) e nunca
+            // recriava: Conectando eterno sem ciclo de destruicao.
+            _createFailed = true;
           }
           debugPrint(
               "create gpu texture: peerId: ${ffi.id} display:$_display, textureId:$id, output:$output");
@@ -271,9 +287,12 @@ class TextureModel {
     final gpu = _gpuRenderTextures[display];
     // Textura viva ou criando: nao mexe. Destruir/recriar aqui
     // desregistra do nucleo e mata o stream do quadrado.
-    final aliveOrCreating = (pixel != null && !pixel.mrDead) ||
-        (gpu != null && !gpu.mrDead);
-    if (aliveOrCreating) return;
+    // Build 28: cada tipo garante a si mesmo. Antes era OU: pixel
+    // falho + gpu criando (ou o contrario) retornava aqui e o tipo
+    // falho nunca recriava, mesmo sendo o que o nucleo usa.
+    final pixelOk = pixel != null && !pixel.mrDead;
+    final gpuOk = gpu != null && !gpu.mrDead;
+    if (pixelOk && gpuOk) return;
     final last = _mrEnsuredAt[display];
     if (last != null &&
         DateTime.now().difference(last) < const Duration(seconds: 2)) {
@@ -283,7 +302,9 @@ class TextureModel {
     if (pixel != null && pixel.mrDead) {
       pixel.destroy(true, ffi);
       _pixelbufferRenderTextures.remove(display);
-      _control.remove(display);
+      // Build 28: control guarda o id dos dois tipos; so sai se
+      // nenhum tipo vivo/criando resta neste monitor.
+      if (!gpuOk) _control.remove(display);
     }
     if (gpu != null && gpu.mrDead) {
       gpu.destroy(true, ffi);
