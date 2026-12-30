@@ -100,6 +100,27 @@ class RemotePage extends StatefulWidget {
     target._ffi.inputModel.enterOrLeave(true);
   }
 
+  // Build 28: fechar o quad devolve o teclado para a sessao
+  // principal. Na 27, mrFocusSession desligava o grab da
+  // principal (enterOrLeave(false)) e nada religava ao voltar:
+  // escrever na sessao normal podia ficar morto ate clicar/
+  // reentrar com o mouse. Aqui: embutidos soltam, principal
+  // (nao embutida, ainda montada por baixo) retoma foco+grab.
+  static void mrRestoreMainFocus() {
+    _RemotePageState? main;
+    for (final s in _mrStates.values) {
+      if (!s.mounted) continue;
+      if (s.widget.embedded) {
+        s._ffi.inputModel.enterOrLeave(false);
+      } else {
+        main = s;
+      }
+    }
+    if (main == null) return;
+    main._rawKeyFocusNode.requestFocus();
+    main._ffi.inputModel.enterOrLeave(true);
+  }
+
   void releaseMacOSInputForTabTransfer() {
     if (!isMacOS) return;
     // Release before removing the source tab. Its delayed disposal must not
