@@ -37,6 +37,7 @@ import '../../models/quad_transfer.dart';
 import '../../common/widgets/quad_transfer_sheet.dart';
 import '../../update/mr_update.dart';
 import '../widgets/quad_cell_desktop.dart';
+import 'remote_page.dart' as desktop_remote;
 
 class QuadPageDesktop extends StatefulWidget {
   /// Cliente da sessão de onde o quad foi aberto.
@@ -118,9 +119,14 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
 
   @override
   void dispose() {
-    // Build 28: fechar o quad cancela transferências, fecha as
+    // Fechar o quad cancela transferências, fecha as
     // sessões auxiliares e apaga a cópia temporária deste PC.
     unawaited(MrQuadTransferHub.instance.closeAll());
+    // Build 28: teclado volta para a sessao principal ao fechar
+    // o quad (pos-frame: quadrados ja desmontaram/soltaram).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      desktop_remote.RemotePage.mrRestoreMainFocus();
+    });
     MrUpdateService.sessionEnded();
     final anterior = _clipboardSyncAnterior;
     if (anterior != null && anterior != 'Y') {
