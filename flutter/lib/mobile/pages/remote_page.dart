@@ -97,23 +97,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
-  // Build 46 (mesma receita do quad na 45): a barra de funcoes
-  // nao rouba mais altura da imagem na sessao unica. Ela flutua
-  // por cima do fundo HUD e recolhe sozinha depois de 5 s sem
-  // uso; a setinha (FAB) traz de volta. Antes ela ocupava a
-  // faixa de baixo inteira (bottomNavigationBar): imagem menor
-  // e base da tela do cliente dificil de alcancar.
-  Timer? _barTimer;
-  void _armBarTimer() {
-    _barTimer?.cancel();
-    _barTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted &&
-          !_showGestureHelp &&
-          !(keyboardVisibilityController.isVisible && _showEdit)) {
-        setState(() => _showBar = false);
-      }
-    });
-  }
+  // Build 49 (regressao cobrada 30/12): a barra de funcoes
+  // (teclado/mouse/telas/quad) fica SEMPRE visivel ao acessar a
+  // tela. Antes recolhia sozinha em 5 s contados da abertura da
+  // pagina: a conexao demorava mais que isso e, quando a tela
+  // abria, o menu ja tinha sumido. Recolher so na mao, pela
+  // setinha da barra; a setinha flutuante traz de volta.
   String _value = '';
   Orientation? _currentOrientation;
   // Build 31: última área medida entregue ao canvas; evita agendar
@@ -175,7 +164,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       gFFI.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
     });
-    _armBarTimer();
     WakelockManager.enable(_uniqueKey);
     MrKeepalive.acquire(peerId: widget.id);
     MrUpdateService.sessionStarted();
@@ -189,6 +177,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
+      // Build 49: chegou a imagem da tela, menu de baixo visivel.
+      if (mounted) setState(() => _showBar = true);
       // Build 28 — conexão quase instantânea: a principal já foi
       // autorizada e tem imagem, então os monitores do quad já
       // conectam em segundo plano (irmãs, qualidade baixa, sem
@@ -245,7 +235,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
-    _barTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -565,17 +554,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
+  // Build 49: barra presente desde o acesso, mesmo antes de a
+  // lista de monitores chegar (antes displays.isNotEmpty
+  // escondia o menu inteiro na entrada).
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
-      : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
-          ? getBottomAppBar()
-          : Offstage());
+      : (_showBar ? getBottomAppBar() : Offstage());
 
   @override
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
     final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    // Build 49: altura do teclado do aparelho. O corpo NAO
+    // encolhe sozinho (resizeToAvoidBottomInset: false abaixo);
+    // quem reserva a faixa do teclado e a area da imagem, para
+    // a tela remota encolher/subir e a linha de escrever (base
+    // da tela do cliente) ficar visivel ACIMA do teclado.
+    final keyboardInset = MediaQuery.of(context).viewInsets.bottom;
 
     return WillPopScope(
       onWillPop: () async {
@@ -583,9 +579,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         return false;
       },
       child: Scaffold(
+          // Build 49: sem encolher o corpo inteiro no automatico;
+          // a faixa do teclado e reservada so na area da imagem
+          // (ver LayoutBuilder) e a barra flutua acima dele.
+          resizeToAvoidBottomInset: false,
           // workaround for https://github.com/rustdesk/rustdesk/issues/3131
-          floatingActionButtonLocation: keyboardIsVisible
-              ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
+          // Build 49: setinha de recuperar a barra sempre acima
+          // do teclado aberto, nunca atras dele.
+          floatingActionButtonLocation: keyboardInset > 0
+              ? FABLocation(FloatingActionButtonLocation.endFloat, 0,
+                  -35 - keyboardInset)
               : null,
           floatingActionButton: !showActionButton
               ? null
@@ -610,10 +613,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       } else {
                         _showBar = !_showBar;
                         if (_showBar) {
-                          _armBarTimer();
-                        } else {
-                          _barTimer?.cancel();
-                        }
+                                              } else {
+                                              }
                       }
                     });
                   }),
@@ -649,7 +650,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               // e a tela nascia deslocada no preto.
                               return LayoutBuilder(
                                 builder: (ctx, constraints) {
-                                  final viewport = constraints.biggest;
+                                  // Build 49: area visivel = area
+                                  // total menos a faixa do teclado.
+                                  // O canvas reenquadra (contain)
+                                  // nessa altura menor: a imagem
+                                  // encolhe e sobe, a caixa de
+                                  // mensagem da base nao some
+                                  // atras do teclado. Fechou o
+                                  // teclado, volta ao tamanho cheio.
+                                  final inset =
+                                      MediaQuery.of(ctx).viewInsets.bottom;
+                                  final full = constraints.biggest;
+                                  final viewport = Size(
+                                      full.width,
+                                      (full.height - inset)
+                                          .clamp(0.0, full.height));
                                   if (_lastViewportSize != viewport) {
                                     _lastViewportSize = viewport;
                                     WidgetsBinding.instance
@@ -660,7 +675,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                       }
                                     });
                                   }
-                                  return Container(
+                                  return Padding(
+                                    padding: EdgeInsets.only(bottom: inset),
+                                    child: Container(
                                     color: MyTheme.hudBg,
                                     child: inputModel.isPhysicalMouse.value
                                         ? getBodyForMobile()
@@ -668,6 +685,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                             child: getBodyForMobile(),
                                             ffi: gFFI,
                                           ),
+                                    ),
                                   );
                                 },
                               );
@@ -688,19 +706,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             gFFI.ffiModel.tryShowAndroidActionsOverlay();
                             return Offstage();
                           }(),
+                    // Build 49: veu de espera ANTES da barra na
+                    // pilha — ele cobria o menu inteiro ao acessar.
+                    gFFI.ffiModel.pi.isSet.isFalse
+                        ? Positioned.fill(
+                            child: emptyOverlay(MyTheme.canvasColor))
+                        : Offstage(),
                     Positioned(
                       left: 0,
                       right: 0,
-                      bottom: 0,
+                      // Build 49: barra acima do teclado, nunca atras.
+                      bottom: keyboardInset,
                       child: Material(
                         color: Colors.transparent,
                         child: _bottomWidget(),
                       ),
                     ),
-                    gFFI.ffiModel.pi.isSet.isFalse
-                        ? Positioned.fill(
-                            child: emptyOverlay(MyTheme.canvasColor))
-                        : Offstage(),
                   ],
                 )),
           ])),
@@ -878,8 +899,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
                     ? null
                     : () {
-                        _barTimer?.cancel();
-                        setState(() => _showBar = false);
+                                            setState(() => _showBar = false);
                       },
               )),
         ],
