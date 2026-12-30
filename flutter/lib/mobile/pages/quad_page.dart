@@ -83,20 +83,12 @@ class _QuadPageState extends State<QuadPage> {
   /// (teclado, mouse, esvaziar) agir no selecionado/tela cheia.
   final Map<int, QuadCellActions> _cellActions = {};
 
-  /// Build 45 (video dele 27/12): a barra de funcoes nao rouba
-  /// mais altura da imagem. Ela flutua POR CIMA do fundo HUD,
-  /// translucida, e recolhe sozinha depois de 5 s sem uso; a
-  /// setinha transparente traz de volta. Antes ela ocupava a
-  /// faixa de baixo inteira e a tela do cliente nascia pequena
-  /// no meio, com faixas escuras grandes dos lados.
+  /// Build 49 (regressao cobrada 30/12): barra de funcoes
+  /// (teclado/mouse/telas/quad) SEMPRE visivel ao acessar as
+  /// telas; nao recolhe sozinha (antes sumia em 5 s contados da
+  /// abertura, antes de as telinhas carregarem). Recolher so na
+  /// mao; a setinha solida traz de volta, acima do teclado.
   bool _showBar = true;
-  Timer? _barTimer;
-  void _armBarTimer() {
-    _barTimer?.cancel();
-    _barTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted) setState(() => _showBar = false);
-    });
-  }
 
   GlobalKey _keyFor(int index, QuadSlotSpec spec) {
     final id =
@@ -116,7 +108,6 @@ class _QuadPageState extends State<QuadPage> {
     // Build 45: tela cheia de verdade no quad (sem barra de
     // status roubando altura); volta ao normal no dispose.
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    _armBarTimer();
     _model.fillFromCurrentPeer(
       peerId: widget.peerId,
       peerName: widget.peerName,
@@ -139,7 +130,6 @@ class _QuadPageState extends State<QuadPage> {
   void dispose() {
     // Build 29: volta ao normal — orientação livre, como estava
     // antes de abrir o quad.
-    _barTimer?.cancel();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
         overlays: SystemUiOverlay.values);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
@@ -169,32 +159,23 @@ class _QuadPageState extends State<QuadPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Build 49: faixa do teclado. O corpo nao encolhe no
+    // automatico; so o quadrado em tela cheia reserva a faixa
+    // (imagem sobe acima do teclado, linha de escrever visivel)
+    // e os escondidos mantem retangulo cheio da grade — antes o
+    // corpo inteiro encolhia, o monitor 3 (linha de baixo)
+    // mudava de tamanho escondido e voltava preto.
+    final keyboardInset = MediaQuery.of(context).viewInsets.bottom;
     return WillPopScope(
       onWillPop: _confirmClose,
       child: Scaffold(
+        resizeToAvoidBottomInset: false,
         backgroundColor: MyTheme.hudBg,
         // Build 29: sem AppBar roubando altura em deitado. O título,
         // o voltar e a águia moram na barra de funções de baixo —
         // a MESMA barra da sessão única (fechar, monitores 1/2/3,
         // quad, teclado, mouse, mais opções, recolher), presente
         // dentro do quad e agindo no quadrado selecionado.
-        floatingActionButton: _showBar
-            ? null
-            : FloatingActionButton(
-                mini: true,
-                // Build 38: sem faixa/botao azul sobre a imagem
-                // (pedido dele: "podia ser transparente").
-                backgroundColor: Colors.transparent,
-                elevation: 0,
-                tooltip: 'Mostrar barra de funções',
-                onPressed: () {
-                  setState(() => _showBar = true);
-                  _armBarTimer();
-                },
-                child: const Icon(Icons.expand_less,
-                    color: Colors.white70,
-                    shadows: [Shadow(color: Colors.black87, blurRadius: 4)]),
-              ),
         // Build 45: sem bottomNavigationBar roubando altura; a
         // barra entra como camada no Stack do corpo, por cima.
         body: Stack(
@@ -225,7 +206,7 @@ class _QuadPageState extends State<QuadPage> {
                         children: [
                           for (var i = 0; i < 4; i++)
                             Positioned.fromRect(
-                              rect: _slotRect(i, focused, area),
+                              rect: _slotRect(i, focused, area, keyboardInset),
                               child: Offstage(
                                 offstage:
                                     focused != null && focused != i,
@@ -242,18 +223,32 @@ class _QuadPageState extends State<QuadPage> {
               ),
             ),
             // Build 45: barra flutuando por cima do fundo, sem
-            // encolher a imagem; recolhe sozinha em 5 s.
+            // encolher a imagem; nao recolhe sozinha (build 49).
             if (_showBar)
               Positioned(
                 left: 0,
                 right: 0,
-                bottom: 0,
+                bottom: keyboardInset,
                 child: Material(
                   color: Colors.transparent,
                   child: Opacity(
                     opacity: 0.92,
                     child: _buildFunctionBar(),
                   ),
+                ),
+              ),
+            // Build 49: recolheu na mao, a setinha solida fica
+            // visivel e recuperavel, acima do teclado aberto.
+            if (!_showBar)
+              Positioned(
+                right: 12,
+                bottom: keyboardInset + 12,
+                child: FloatingActionButton(
+                  mini: true,
+                  backgroundColor: MyTheme.hudCyan,
+                  tooltip: 'Mostrar barra de funções',
+                  onPressed: () => setState(() => _showBar = true),
+                  child: Icon(Icons.expand_less, color: MyTheme.hudBg),
                 ),
               ),
           ],
@@ -447,8 +442,7 @@ class _QuadPageState extends State<QuadPage> {
               ),
               _barButton(Icons.expand_more, 'Recolher barra',
                   () {
-                    _barTimer?.cancel();
-                    setState(() => _showBar = false);
+                                    setState(() => _showBar = false);
                   }),
             ],
           );
@@ -701,8 +695,16 @@ class _QuadPageState extends State<QuadPage> {
   /// imagem do monitor preenche o quadrado em cover (célula).
   /// Aberto grande, o retângulo é a área toda (a célula não
   /// muda de lugar na árvore, só de tamanho — build 35).
-  Rect _slotRect(int index, int? focused, Size area) {
-    if (focused == index) return Offset.zero & area;
+  Rect _slotRect(int index, int? focused, Size area,
+      [double keyboardInset = 0]) {
+    // Build 49: tela cheia reserva a faixa do teclado (imagem
+    // encolhe/sobe, base visivel); quadrado escondido mantem o
+    // retangulo da grade intocado, sem mudar de tamanho atras
+    // do teclado — monitor 3 nao volta preto.
+    if (focused == index) {
+      final h = (area.height - keyboardInset).clamp(0.0, area.height);
+      return Rect.fromLTWH(0, 0, area.width, h);
+    }
     final w = area.width / 2;
     final h = area.height / 2;
     final col = index % 2;
