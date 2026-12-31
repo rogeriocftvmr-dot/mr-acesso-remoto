@@ -3,12 +3,16 @@
 // NADA com o nome do aplicativo original aparece em nenhum texto visível
 // deste arquivo.
 //
-// Quad FIXO de 4 (2x2) aberto de dentro da sessão do PC, igual ao quad do
-// celular: a sessão principal continua viva por baixo (esta página é
-// empurrada sobre ela na mesma janela); voltar fecha só os quadrados.
-// Preenchimento inicial: monitores do cliente atual primeiro; quadrado
-// que sobrar fica virtual e o clique nele abre a folha de escolha
-// (monitores do cliente atual + clientes cadastrados do Painel DVR).
+// Quad do PC aberto de dentro da sessão, igual ao quad do celular:
+// a sessão principal continua viva por baixo (esta página é empurrada
+// sobre ela na mesma janela); voltar fecha só os quadrados.
+// Build 29: grade até 8 — "Quad" é o 2x2 aprovado (4 quadrados,
+// geometria intacta) e "Quad 2x" abre 8 quadrados (4x2). Quadrado
+// livre em qualquer posição dos 8 aceita monitor do cliente, tela
+// VIRTUAL remota além dos físicos (criada no cliente ao escolher,
+// até 4) ou tela LOCAL deste PC. Preenchimento inicial: monitores
+// físicos do cliente atual primeiro; o resto fica livre esperando
+// escolha na folha (físicos + virtuais + local + clientes DVR).
 //
 // 2 cliques num quadrado amplia para a janela toda; 2 cliques de novo
 // volta ao 2x2 — sem reconectar nada: os quadrados escondidos continuam
@@ -30,13 +34,17 @@ import 'package:get/get.dart';
 import '../../common.dart';
 import '../../consts.dart';
 import '../../models/dvr_client_registry.dart';
+import '../../common/widgets/toolbar.dart';
+import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/mr_session_pool.dart';
 import '../../models/quad_model.dart';
 import '../../models/quad_transfer.dart';
 import '../../common/widgets/quad_transfer_sheet.dart';
+import '../../update/mr_build_info.dart';
 import '../../update/mr_update.dart';
 import '../widgets/quad_cell_desktop.dart';
+import '../widgets/quad_local_cell_desktop.dart';
 import 'remote_page.dart' as desktop_remote;
 
 class QuadPageDesktop extends StatefulWidget {
@@ -64,7 +72,16 @@ class QuadPageDesktop extends StatefulWidget {
 }
 
 class _QuadPageDesktopState extends State<QuadPageDesktop> {
-  final QuadModel _model = QuadModel();
+  // Build 29: PC tem 8 quadrados (celular segue 4 no modelo).
+  final QuadModel _model = QuadModel(capacity: 8);
+
+  // Build 29: false = Quad 2x2 aprovado; true = Quad 2x (8).
+  bool _grade8 = false;
+
+  // Telas virtuais que ESTE quad ligou no cliente (não estavam
+  // ligadas antes): desligam ao fechar o quad, sem apagar tela
+  // virtual que já existia antes de abrir.
+  final Set<int> _virtualTurnedOnByQuad = {};
   final DvrClientRegistry _registry = DvrClientRegistry();
   List<DvrClient> _registered = [];
 
@@ -81,6 +98,13 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
   // quadrado vazio/trocar abria folha sobre folha: cada voltar
   // fechava so uma e parecia que o quad nao fechava.
   bool _chooserOpen = false;
+
+  // Build 29: quadrados com a tela LOCAL aberta (opcional, escura:
+  // Area de Trabalho/pastas deste PC, sem espelho do proprio
+  // quad). Qualquer quadrado livre dos 8 vira local, mais de um
+  // ao mesmo tempo; escolher tela remota ou fechar devolve o
+  // quadrado ao vazio/remoto.
+  final Set<int> _localSlots = {};
 
   /// Fecha o quad de verdade, sempre, da barra de cima.
   void _closeQuad() {
@@ -127,6 +151,11 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       desktop_remote.RemotePage.mrRestoreMainFocus();
     });
+    // Build 29: tela virtual criada por este quad desliga junto;
+    // a que já estava ligada antes continua como estava.
+    for (final v in _virtualTurnedOnByQuad) {
+      _toggleVirtual(v, false);
+    }
     MrUpdateService.sessionEnded();
     final anterior = _clipboardSyncAnterior;
     if (anterior != null && anterior != 'Y') {
@@ -185,8 +214,12 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
               },
             ),
             const SizedBox(width: 4),
-            const Text(
-              'Quad 2x2',
+            Text(
+              // Build 29: versao visivel tambem dentro do quad,
+              // para ele conferir na foto qual build esta usando.
+              _grade8
+                  ? 'Quad 2x · 8 telas · Versão ${MrBuildInfo.currentBuild}'
+                  : 'Quad 2x2 · Versão ${MrBuildInfo.currentBuild}',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 16,
@@ -194,13 +227,19 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
               ),
             ),
             const SizedBox(width: 16),
-            // Telas uma por uma, igual a sessao normal.
-            for (var m = 0; m < widget.displayCount; m++)
+            // Telas uma por uma, igual a sessao normal. Fisicas
+            // primeiro; virtuais ligadas neste quad entram depois
+            // com o nome proprio, sem sair do quad.
+            for (var m = 0;
+                m < widget.displayCount + _virtualTurnedOnByQuad.length;
+                m++)
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: ChoiceChip(
                   avatar: const Icon(Icons.monitor, size: 16),
-                  label: Text('Tela ${m + 1}'),
+                  label: Text(m < widget.displayCount
+                      ? 'Tela ${m + 1}'
+                      : 'Virtual ${m - widget.displayCount + 1}'),
                   selected: focusedDisplay == m,
                   onSelected: (_) => _showDisplay(m),
                 ),
@@ -210,8 +249,23 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
               child: ChoiceChip(
                 avatar: const Icon(Icons.grid_view, size: 16),
                 label: const Text('Quad'),
-                selected: focused == null,
-                onSelected: (_) => _model.focusedIndex.value = null,
+                selected: focused == null && !_grade8,
+                onSelected: (_) => setState(() {
+                  _grade8 = false;
+                  _model.focusedIndex.value = null;
+                }),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                avatar: const Icon(Icons.grid_view, size: 16),
+                label: const Text('Quad 2x'),
+                selected: focused == null && _grade8,
+                onSelected: (_) => setState(() {
+                  _grade8 = true;
+                  _model.focusedIndex.value = null;
+                }),
               ),
             ),
             PopupMenuButton<String>(
@@ -226,6 +280,10 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                 PopupMenuItem(
                   value: 'trocar',
                   child: Text('Trocar tela do quadrado selecionado'),
+                ),
+                PopupMenuItem(
+                  value: 'grade8',
+                  child: Text('Quad / Quad 2x (até 8 telas)'),
                 ),
                 PopupMenuItem(
                   value: 'ampliar',
@@ -264,7 +322,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
   /// quadrado que ja tem esse monitor; se nenhum tem, coloca no
   /// quadrado vazio (ou no selecionado) e amplia.
   void _showDisplay(int display) {
-    for (var i = 0; i < QuadModel.slotCount; i++) {
+    for (var i = 0; i < _model.capacity; i++) {
       final spec = _model.slots[i];
       if (spec != null &&
           spec.peerId == widget.peerId &&
@@ -274,14 +332,25 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
         return;
       }
     }
+    // Quadrado livre primeiro (local conta como livre aqui: a
+    // tela pedida na barra tem prioridade sobre a local aberta).
     var target = _model.slots.indexWhere((s) => s == null);
     if (target < 0) target = _model.selectedIndex.value ?? 0;
+    if (target >= 4 && !_grade8) {
+      // Caiu num quadrado da segunda metade: abre a grade 8
+      // para a tela pedida aparecer, sem esconder ninguem.
+      setState(() => _grade8 = true);
+    }
+    _localSlots.remove(target);
     _model.setSlot(
       target,
       QuadSlotSpec(
         peerId: widget.peerId,
         peerName: widget.peerName,
         displayIndex: display,
+        virtualIndex: display >= widget.displayCount
+            ? display - widget.displayCount + 1
+            : null,
       ),
     );
     _model.selectedIndex.value = target;
@@ -296,6 +365,12 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
         break;
       case 'trocar':
         _openChooser(_model.selectedIndex.value ?? 0);
+        break;
+      case 'grade8':
+        setState(() {
+          _grade8 = !_grade8;
+          _model.focusedIndex.value = null;
+        });
         break;
       case 'ampliar':
         final focused = _model.focusedIndex.value;
@@ -312,7 +387,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
     return Obx(() {
       final focused = _model.focusedIndex.value;
       final cells = <Widget>[];
-      for (var i = 0; i < QuadModel.slotCount; i++) {
+      for (var i = 0; i < _model.capacity; i++) {
         cells.add(_buildSlot(i));
       }
       if (focused != null) {
@@ -320,32 +395,57 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
           children: [
             Positioned.fill(child: cells[focused]),
             // Escondidos continuam montados (sessão ao vivo), sem ocupar
-            // espaço: a volta ao 2x2 é instantânea, sem reconectar.
-            for (var i = 0; i < QuadModel.slotCount; i++)
+            // espaço: a volta à grade é instantânea, sem reconectar.
+            for (var i = 0; i < _model.capacity; i++)
               if (i != focused) Offstage(child: cells[i]),
           ],
         );
       }
-      // 2x2 fixo, sempre: quadrado vazio continua visível esperando
-      // escolha (não encolhe a grade como no Painel DVR).
+      if (!_grade8) {
+        // Quad 2x2 aprovado, geometria intacta. Os quadrados
+        // 5-8 continuam montados escondidos (sessão ao vivo):
+        // voltar ao Quad 2x é instantâneo, sem reconectar.
+        return Stack(
+          children: [
+            Column(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Expanded(child: cells[0]),
+                      Expanded(child: cells[1]),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Expanded(child: cells[2]),
+                      Expanded(child: cells[3]),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            for (var i = 4; i < _model.capacity; i++)
+              Offstage(child: cells[i]),
+          ],
+        );
+      }
+      // Quad 2x: 8 quadrados, 4 por linha em 2 linhas. Quadrado
+      // livre continua visível esperando escolha (remoto, tela
+      // virtual ou tela local), sem encolher a grade.
       return Column(
         children: [
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(child: cells[0]),
-                Expanded(child: cells[1]),
-              ],
+          for (var linha = 0; linha < 2; linha++)
+            Expanded(
+              child: Row(
+                children: [
+                  for (var col = 0; col < 4; col++)
+                    Expanded(child: cells[linha * 4 + col]),
+                ],
+              ),
             ),
-          ),
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(child: cells[2]),
-                Expanded(child: cells[3]),
-              ],
-            ),
-          ),
         ],
       );
     });
@@ -353,6 +453,20 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
 
   Widget _buildSlot(int index) {
     final spec = _model.slots[index];
+    if (spec == null && _localSlots.contains(index)) {
+      return QuadLocalCellDesktop(
+        key: ValueKey('quad-local-$index'),
+        index: index,
+        model: _model,
+        onClose: () {
+          setState(() => _localSlots.remove(index));
+          if (_model.focusedIndex.value == index) {
+            _model.focusedIndex.value = null;
+          }
+        },
+        onChange: () => _openChooser(index),
+      );
+    }
     if (spec == null) return _buildEmptySlot(index);
     // Build 25: um quadrado que falhar ao montar nao derruba a
     // pagina do quad nem a barra de telas.
@@ -391,8 +505,8 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                 opacity: 0.15,
                 child: Image.asset(
                   'assets/icon.png',
-                  width: 96,
-                  height: 96,
+                  width: _grade8 ? 48 : 96,
+                  height: _grade8 ? 48 : 96,
                   fit: BoxFit.contain,
                 ),
               ),
@@ -406,6 +520,32 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                 'Clique para escolher a tela',
                 style: TextStyle(color: Colors.grey[400], fontSize: 13),
               ),
+              const SizedBox(height: 12),
+              // Build 29: quarta tela local opcional. Escura, com
+              // a Area de Trabalho/pastas deste PC; nunca a
+              // propria tela/quad em espelho infinito.
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A1A1A),
+                  foregroundColor: Colors.white,
+                  side: BorderSide(
+                      color: Colors.grey.withOpacity(0.6)),
+                ),
+                icon: const Icon(Icons.folder_open, size: 18),
+                label: const Text('Abrir tela local'),
+                onPressed: () => setState(() {
+                  _localSlots.add(index);
+                  _model.selectedIndex.value = index;
+                  if (_model.focusedIndex.value == index) {
+                    _model.focusedIndex.value = null;
+                  }
+                }),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Área de Trabalho e pastas deste computador',
+                style: TextStyle(color: Colors.grey[500], fontSize: 12),
+              ),
             ],
           ),
         ),
@@ -413,7 +553,33 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
     );
   }
 
-  /// Folha "Escolher tela": monitores do cliente atual + clientes
+  /// A sessão principal é deste cliente e o cliente aceita tela
+  /// virtual (Windows instalado com o driver de tela virtual)?
+  bool get _canVirtualDisplay =>
+      !gFFI.closed &&
+      gFFI.id.replaceAll(' ', '') == widget.peerId.replaceAll(' ', '') &&
+      showVirtualDisplayMenu(gFFI);
+
+  /// Liga/desliga a tela virtual [v] (1..4) no cliente, pela
+  /// sessão principal. Devolve se ela já estava ligada antes.
+  bool _toggleVirtual(int v, bool on) {
+    if (!_canVirtualDisplay) return false;
+    final pi = gFFI.ffiModel.pi;
+    final jaLigada = pi.isAmyuniIdd
+        ? pi.amyuniVirtualDisplayCount >= v
+        : pi.RustDeskVirtualDisplays.contains(v);
+    bind.sessionToggleVirtualDisplay(
+      sessionId: gFFI.sessionId,
+      // Amyuni conta quantidade (index 0 soma/tira uma); o outro
+      // driver liga pelo número da tela virtual.
+      index: pi.isAmyuniIdd ? 0 : v,
+      on: on,
+    );
+    return jaLigada;
+  }
+
+  /// Folha "Escolher tela": monitores físicos e telas virtuais do
+  /// cliente atual + tela local deste PC + clientes
   /// cadastrados (mesmo cadastro do Painel DVR). Escolher remonta só
   /// este quadrado; os outros não são tocados.
   Future<void> _openChooser(int index) async {
@@ -475,6 +641,77 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                     displayIndex: m,
                   )),
                 ),
+              const ListTile(
+                title: Text(
+                  'Telas virtuais deste cliente',
+                  style: TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  'Além dos monitores físicos: cria a tela no cliente ao escolher',
+                  style: TextStyle(color: Colors.grey),
+                ),
+              ),
+              if (_canVirtualDisplay)
+                for (var v = 1; v <= kMaxVirtualDisplayCount; v++)
+                  ListTile(
+                    leading: const Icon(Icons.monitor_outlined,
+                        color: Colors.white70),
+                    title: Text(
+                      '${widget.peerName} · Tela virtual $v',
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                    subtitle: const Text(
+                      'Tela nova no cliente, sem monitor físico',
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                    onTap: () =>
+                        Navigator.of(context).pop(QuadSlotSpec(
+                      peerId: widget.peerId,
+                      peerName: widget.peerName,
+                      // Físicos primeiro, virtuais depois na lista
+                      // de telas do cliente.
+                      displayIndex: widget.displayCount + v - 1,
+                      virtualIndex: v,
+                    )),
+                  )
+              else
+                const ListTile(
+                  leading:
+                      Icon(Icons.monitor_outlined, color: Colors.grey),
+                  title: Text(
+                    'Tela virtual não liberada neste cliente',
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                  subtitle: Text(
+                    'Precisa do programa instalado no cliente Windows com a tela virtual',
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                ),
+              const ListTile(
+                title: Text(
+                  'Este computador',
+                  style: TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+              ),
+              ListTile(
+                leading:
+                    const Icon(Icons.folder_open, color: Colors.white70),
+                title: const Text(
+                  'Tela local deste computador',
+                  style: TextStyle(color: Colors.white),
+                ),
+                subtitle: const Text(
+                  'Área de Trabalho e pastas daqui, neste quadrado',
+                  style: TextStyle(color: Colors.grey),
+                ),
+                // peerId vazio = tela local (tratado ao voltar).
+                onTap: () => Navigator.of(context).pop(const QuadSlotSpec(
+                  peerId: '',
+                  peerName: 'Este computador',
+                )),
+              ),
               if (_registered.isNotEmpty)
                 const ListTile(
                   title: Text(
@@ -512,6 +749,25 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
       },
     );
     if (chosen != null && mounted) {
+      if (chosen.peerId.isEmpty) {
+        // Tela local em qualquer quadrado livre dos 8.
+        _model.setSlot(index, null);
+        setState(() {
+          _localSlots.add(index);
+          _model.selectedIndex.value = index;
+        });
+        return;
+      }
+      _localSlots.remove(index);
+      if (chosen.isVirtualDisplay) {
+        // Cria a tela virtual no cliente ANTES da sessão do
+        // quadrado nascer: ela espera a lista de telas crescer
+        // e pousa na virtual, sem cair no último físico (pool).
+        final jaLigada = _toggleVirtual(chosen.virtualIndex!, true);
+        if (!jaLigada) {
+          _virtualTurnedOnByQuad.add(chosen.virtualIndex!);
+        }
+      }
       _model.setSlot(index, chosen);
     }
   }
