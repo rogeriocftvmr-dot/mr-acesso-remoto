@@ -16,6 +16,7 @@ import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
+import '../../update/mr_build_info.dart';
 import '../../update/mr_update.dart';
 import 'dvr_mobile_page.dart';
 import 'home_page.dart';
@@ -166,12 +167,20 @@ class _ConnectionPageState extends State<ConnectionPage> {
                                                       color: MyTheme.hudCyan,
                                                     ),
                                       ),
+                            const SizedBox(height: 4),
+                            Text(
+                                        'Versão ${MrBuildInfo.currentBuild}',
+                                        style: const TextStyle(
+                                                      fontSize: 13,
+                                                      color: MyTheme.hudCyan,
+                                                    ),
+                                      ),
                             const SizedBox(height: 12),
                           ],
                 );
     }
-  
-/// MR Acesso Remoto: entrada do painel DVR no celular (grade 2x2,
+
+  /// MR Acesso Remoto: entrada do painel DVR no celular (grade 2x2,
   /// até 4 clientes ao vivo). Dourado, cor do DVR.
   Widget _buildDvrButton() {
     return Padding(
@@ -206,7 +215,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
       ),
     );
   }
-
+  
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
