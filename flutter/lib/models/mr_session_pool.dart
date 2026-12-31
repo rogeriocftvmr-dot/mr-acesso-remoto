@@ -72,6 +72,7 @@ class MrWarmSession {
   bool get closed => _closed;
   int _adopters = 0;
   Timer? _progressTimer;
+  Timer? _textureRetryTimer;
   Timer? _retryTimer;
   Timer? _refreshTimer;
   Timer? _expiryTimer;
@@ -198,6 +199,7 @@ class MrWarmSession {
     ffi.imageModel.addCallbackOnFirstImage((String id) {
       if (_closed || _ffi != ffi) return;
       debugPrint('MR pool: primeira imagem $peerId monitor ${displayIndex + 1}');
+      _textureRetryTimer?.cancel();
       firstImageAt = DateTime.now();
       everHadImage = true;
       waitText.value = null;
@@ -231,6 +233,40 @@ class MrWarmSession {
     // criava textura so do monitor 0 no desktop e a irma dos
     // monitores 2/3 nunca tinha onde pintar o quadro.
     ffi.start(peerId, connToken: connToken, display: displayIndex);
+    // Build 29 (so PC): textura criada no pre-aquecimento, sem
+    // quadrado montado, pode ficar pendente para sempre no
+    // plugin (callback nunca volta): a 28 so recriava falha
+    // explicita e ninguem chamava a garantia de novo depois da
+    // adocao/montagem. Enquanto nao ha primeira imagem, garante
+    // de novo a cada 7 s (textura pendente ha mais de 6 s e
+    // recriada em desktop_render_texture.dart) e pede o quadro.
+    // Celular nao tem textura: nada muda na build 49 aprovada.
+    _textureRetryTimer?.cancel();
+    if (_isDesktop) {
+      _textureRetryTimer = Timer.periodic(const Duration(seconds: 7), (_) {
+        if (_closed || _ffi != ffi || firstImageAt != null) {
+          _textureRetryTimer?.cancel();
+          return;
+        }
+        try {
+          ffi.textureModel.mrEnsureTexture(displayIndex);
+          final displays = ffi.ffiModel.pi.displays;
+          if (displayIndex < displays.length) {
+            bind.sessionSetSize(
+              sessionId: ffi.sessionId,
+              display: displayIndex,
+              width: displays[displayIndex].width,
+              height: displays[displayIndex].height,
+            );
+          }
+          bind.sessionOnWaitingForImageDialogShow(
+              sessionId: ffi.sessionId);
+        } catch (e) {
+          debugPrint('MR pool: textura de novo falhou: $e');
+        }
+        requestRefresh();
+      });
+    }
     // Build 31 (integração): irmã nasce equilibrada com teto de
     // 24 fps (src/client.rs), nunca em qualidade baixa — baixa
     // envenenava o QoS global do host (ver setQuality). Nenhum
@@ -250,10 +286,12 @@ class MrWarmSession {
       if (_refreshRequested) return;
       _refreshRequested = true;
       final pi = ffi.ffiModel.pi;
-      final target = displayIndex < pi.displays.length
-          ? displayIndex
-          : (pi.displays.isEmpty ? 0 : pi.displays.length - 1);
-      unawaited(bind.sessionRefresh(sessionId: ffi.sessionId, display: target));
+      // Build 29: tela virtual ainda não nasceu no cliente —
+      // não refresca o último monitor físico no lugar dela
+      // (quadrado mostraria a tela errada como se fosse a virtual).
+      if (displayIndex >= pi.displays.length) return;
+      unawaited(
+          bind.sessionRefresh(sessionId: ffi.sessionId, display: displayIndex));
     });
   }
 
@@ -264,12 +302,50 @@ class MrWarmSession {
     final pi = ffi.ffiModel.pi;
     if (!pi.isSet.value || pi.displays.isEmpty) return;
     final wanted = displayIndex;
+    // Build 29: monitor além dos que o cliente já anunciou =
+    // tela virtual a caminho. Espera a lista crescer (o
+    // _displaysWorker chama de novo) sem marcar como pedido e
+    // sem cair no último físico: antes o clamp prendia a sessão
+    // da virtual no Monitor 3 para sempre.
+    if (wanted >= pi.displays.length) return;
+    // Build 29 (so PC) — causa nova alem da 28: o monitor fixo
+    // do quadrado e artificial no Dart (handlePeerInfo forca
+    // pi.currentDisplay = monitor do quadrado). O pool via
+    // wanted == currentDisplay e NAO mandava sessionSwitchDisplay
+    // antes da primeira imagem, achando que o cliente ja estava
+    // capturando aquele monitor. Nao estava: a conexao irma nasce
+    // capturando o monitor principal do cliente, e refresh nao
+    // assina captura nova. Sem switch/capture explicito, a
+    // primeira imagem do monitor pedido nunca nasce e o quadrado
+    // fica em Conectando/Reconectando (o timer de restaurar
+    // monitor as vezes resgatava 1,5 s depois; no celular o
+    // rgba do monitor principal chega e dispara a troca, no PC
+    // a textura do monitor errado e descartada no nucleo).
+    // Agora, com peer info na mao e sem primeira imagem, o PC
+    // manda switch+capture do monitor do quadrado uma vez so.
+    // Celular segue exatamente como a build 49 aprovada.
+    if (_isDesktop) {
+      if (firstImageAt != null) {
+        _displayRequested = true;
+        return;
+      }
+      _displayRequested = true;
+      debugPrint(
+          'MR pool: assinando captura $peerId monitor ${wanted + 1}');
+      bind.sessionSwitchDisplay(
+        isDesktop: true,
+        sessionId: ffi.sessionId,
+        value: Int32List.fromList([wanted]),
+      );
+      pi.currentDisplay = wanted;
+      unawaited(ffi.ffiModel.updateCurDisplay(ffi.sessionId));
+      return;
+    }
     if (wanted == pi.currentDisplay && firstImageAt != null) {
       _displayRequested = true;
       return;
     }
-    final target =
-        wanted < pi.displays.length ? wanted : pi.displays.length - 1;
+    final target = wanted;
     if (target == pi.currentDisplay) {
       if (firstImageAt != null) _displayRequested = true;
       return;
@@ -456,6 +532,7 @@ class MrWarmSession {
     final ffi = _ffi;
     _ffi = null;
     _progressTimer?.cancel();
+    _textureRetryTimer?.cancel();
     _refreshTimer?.cancel();
     final listener = _frameListener;
     _frameListener = null;
@@ -768,7 +845,10 @@ class MrSessionPool {
   /// sozinha. Longo o bastante para abrir o quad com calma depois da
   /// principal; curto o bastante para não gastar relay à toa.
   static const Duration ttl = Duration(minutes: 10);
-  static const int maxPerPeer = 4;
+  // Build 29 (PC): grade até 8 — um cliente pode ocupar os 8
+  // quadrados (físicos + virtuais). Celular segue 4 quadrados,
+  // teto maior só não fecha irmã à toa.
+  static const int maxPerPeer = 8;
   static const int maxTotal = 8;
 
   static final Map<String, MrWarmSession> _sessions = {};
