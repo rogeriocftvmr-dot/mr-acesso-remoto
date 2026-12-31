@@ -1,5 +1,5 @@
 // Caminho no repositório: flutter/lib/desktop/widgets/quad_local_cell_desktop.dart
-// Quad 2x2 do PC — MR Acesso Remoto (build 29).
+// Quad 2x2 do PC — MR Acesso Remoto (build 30).
 // NADA com o nome do aplicativo original aparece em nenhum texto
 // visível deste arquivo.
 //
@@ -54,6 +54,7 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
   bool _loading = true;
   String _error = '';
   MrTransferTask? _refreshedForTask;
+  String? _selectedPath;
 
   QuadModel get _model => widget.model;
   bool get _isSelected => _model.selectedIndex.value == widget.index;
@@ -282,90 +283,161 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
     );
   }
 
+  // Build 30: tela local e AREA DE TRABALHO VISUAL, nao lista de
+  // arquivos. Papel de parede proprio (nunca captura da tela, sem
+  // espelho do quad), icones das pastas/arquivos da Area de
+  // Trabalho real em grade como no Windows, clique seleciona,
+  // dois cliques abrem a pasta, arrastar o icone inteiro envia
+  // para o quadrado remoto. Barra de tarefas embaixo com a pasta
+  // aberta e a hora real deste computador.
   Widget _buildFolderList() {
     final hub = MrQuadTransferHub.instance;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final now = DateTime.now();
+    final hora =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    return Stack(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-          child: Row(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_upward,
-                    size: 18, color: Colors.white70),
-                tooltip: 'Pasta acima',
-                padding: EdgeInsets.zero,
-                constraints:
-                    const BoxConstraints(minWidth: 28, minHeight: 28),
-                onPressed: _current.isEmpty ? null : _goUp,
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  _current.isEmpty ? 'Área de Trabalho' : _current,
-                  style:
-                      const TextStyle(color: Colors.white54, fontSize: 12),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(12, 2, 12, 6),
-          child: Text(
-            'Pastas deste computador, sem espelho da própria tela. '
-            'Arraste a alça de uma pasta/arquivo para um quadrado '
-            'remoto, ou arraste a alça de um quadrado remoto para cá.',
-            style: TextStyle(color: Colors.white38, fontSize: 12),
-          ),
-        ),
-        Obx(() {
-          final clip = hub.clipboard.value;
-          if (clip == null || clip.fromLocalDevice) {
-            return const SizedBox.shrink();
-          }
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-            child: SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                    backgroundColor: MyTheme.accent),
-                icon: const Icon(Icons.download, color: Colors.black),
-                label: Text(
-                  'Guardar o copiado aqui (${clip.summary})',
-                  style: const TextStyle(color: Colors.black),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onPressed: () async {
-                  final ok =
-                      await hub.deliverClipboardToLocalDesktop(widget.index);
-                  if (!mounted) return;
-                  showToast(
-                    ok
-                        ? 'Transferência terminou. Está na Área de '
-                            'Trabalho deste computador, na pasta '
-                            '"${FileController.mrReceivedFolderName}".'
-                        : 'Não guardou neste computador. '
-                            'Veja o aviso na tela local.',
-                    timeout: const Duration(seconds: 6),
-                  );
-                },
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF0B2A5B),
+                  Color(0xFF0E4D7A),
+                  Color(0xFF123B6D),
+                  Color(0xFF2A1E5C),
+                ],
               ),
             ),
-          );
-        }),
-        Expanded(child: _buildEntries()),
+          ),
+        ),
+        Positioned(
+          right: -60,
+          top: -60,
+          child: Container(
+            width: 220,
+            height: 220,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: MyTheme.hudCyan.withOpacity(0.14),
+            ),
+          ),
+        ),
+        Positioned(
+          left: -80,
+          bottom: 30,
+          child: Container(
+            width: 260,
+            height: 260,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: const Color(0xFF7C4DFF).withOpacity(0.16),
+            ),
+          ),
+        ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.arrow_upward,
+                        size: 18, color: Colors.white),
+                    tooltip: 'Pasta acima',
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 28, minHeight: 28),
+                    onPressed: _current.isEmpty ? null : _goUp,
+                  ),
+                  Expanded(
+                    child: Text(
+                      _current.isEmpty ? 'Área de Trabalho' : _current,
+                      style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                          shadows: [Shadow(blurRadius: 4)]),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Obx(() {
+              final clip = hub.clipboard.value;
+              if (clip == null || clip.fromLocalDevice) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                        backgroundColor: MyTheme.accent),
+                    icon: const Icon(Icons.download, color: Colors.black),
+                    label: Text(
+                      'Guardar o copiado aqui (${clip.summary})',
+                      style: const TextStyle(color: Colors.black),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onPressed: () async {
+                      final ok = await hub
+                          .deliverClipboardToLocalDesktop(widget.index);
+                      if (!mounted) return;
+                      showToast(
+                        ok
+                            ? 'Transferência terminou. Está na Área de '
+                                'Trabalho deste computador, na pasta '
+                                '"${FileController.mrReceivedFolderName}".'
+                            : 'Não guardou neste computador. '
+                                'Veja o aviso na tela local.',
+                        timeout: const Duration(seconds: 6),
+                      );
+                    },
+                  ),
+                ),
+              );
+            }),
+            Expanded(child: _buildDesktopIcons()),
+            Container(
+              height: 36,
+              color: const Color(0xCC0A0F16),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                children: [
+                  const Icon(Icons.desktop_windows,
+                      size: 18, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _current.isEmpty
+                          ? 'Área de Trabalho deste computador'
+                          : _nameOf(_current),
+                      style: const TextStyle(
+                          color: Colors.white, fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(hora,
+                      style: const TextStyle(
+                          color: Colors.white70, fontSize: 12)),
+                ],
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
 
-  Widget _buildEntries() {
+  Widget _buildDesktopIcons() {
     if (_loading) {
       return const Center(
-        child: CircularProgressIndicator(color: MyTheme.hudCyan),
+        child: CircularProgressIndicator(color: Colors.white),
       );
     }
     if (_error.isNotEmpty) {
@@ -373,76 +445,112 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Text(_error,
-              style: const TextStyle(color: Colors.white70),
+              style: const TextStyle(
+                  color: Colors.white, shadows: [Shadow(blurRadius: 4)]),
               textAlign: TextAlign.center),
         ),
       );
     }
     if (_entries.isEmpty) {
       return const Center(
-        child: Text('Pasta vazia.',
-            style: TextStyle(color: Colors.white54)),
+        child: Text('Área de Trabalho vazia.',
+            style: TextStyle(
+                color: Colors.white, shadows: [Shadow(blurRadius: 4)])),
       );
     }
-    return ListView.builder(
-      itemCount: _entries.length,
-      itemBuilder: (context, i) {
-        final entry = _entries[i];
-        final isDir = entry is Directory;
-        final name = _nameOf(entry.path);
-        final isReceivedFolder =
-            isDir && name == FileController.mrReceivedFolderName;
-        return ListTile(
-          dense: true,
-          leading: Icon(
-            isDir ? Icons.folder : Icons.insert_drive_file,
-            color: isReceivedFolder ? MyTheme.accent : Colors.white70,
-            size: 22,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final colunas =
+            (constraints.maxWidth / 96).floor().clamp(2, 12);
+        return GridView.builder(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: colunas,
+            mainAxisExtent: 104,
+            crossAxisSpacing: 6,
+            mainAxisSpacing: 6,
           ),
-          title: Text(name,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              overflow: TextOverflow.ellipsis),
-          subtitle: Text(
-            isReceivedFolder
-                ? 'Arquivos recebidos caem aqui'
-                : isDir
-                    ? 'Pasta deste computador'
-                    : _fileSizeText(entry.path),
-            style: const TextStyle(color: Colors.white38, fontSize: 11),
-          ),
-          onTap: isDir ? () => unawaited(_load(entry.path)) : null,
-          trailing: Tooltip(
-            message: 'Arraste para um quadrado remoto para enviar '
-                'para a Área de Trabalho dele',
-            child: Draggable<MrQuadDragPayload>(
-              data: MrQuadDragPayload(widget.index,
-                  localPaths: [entry.path]),
-              feedback: Material(
-                color: Colors.transparent,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: MyTheme.hudPanel2,
-                    border: Border.all(color: MyTheme.accent),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    'Enviar "$name"',
-                    style:
-                        const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
-                ),
-              ),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 4),
-                child: Icon(Icons.drag_indicator,
-                    size: 18, color: Colors.white70),
-              ),
-            ),
-          ),
+          itemCount: _entries.length,
+          itemBuilder: (context, i) => _buildDesktopIcon(_entries[i]),
         );
       },
+    );
+  }
+
+  Widget _buildDesktopIcon(FileSystemEntity entry) {
+    final isDir = entry is Directory;
+    final name = _nameOf(entry.path);
+    final isReceivedFolder =
+        isDir && name == FileController.mrReceivedFolderName;
+    final selected = _selectedPath == entry.path;
+    final icon = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          isDir ? Icons.folder : Icons.insert_drive_file,
+          size: 44,
+          color: isReceivedFolder
+              ? MyTheme.accent
+              : isDir
+                  ? const Color(0xFFFFC94D)
+                  : Colors.white,
+          shadows: const [Shadow(blurRadius: 6, color: Colors.black54)],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          name,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 11,
+            shadows: [Shadow(blurRadius: 4, color: Colors.black)],
+          ),
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        if (isReceivedFolder)
+          const Text('recebidos caem aqui',
+              style: TextStyle(color: Colors.white70, fontSize: 9),
+              textAlign: TextAlign.center),
+      ],
+    );
+    return Draggable<MrQuadDragPayload>(
+      data: MrQuadDragPayload(widget.index, localPaths: [entry.path]),
+      feedback: Material(
+        color: Colors.transparent,
+        child: Container(
+          padding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: MyTheme.hudPanel2,
+            border: Border.all(color: MyTheme.accent),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text('Enviar "$name"',
+              style: const TextStyle(color: Colors.white, fontSize: 12)),
+        ),
+      ),
+      childWhenDragging: Opacity(opacity: 0.35, child: icon),
+      child: GestureDetector(
+        onTap: () => setState(() => _selectedPath = entry.path),
+        onDoubleTap:
+            isDir ? () => unawaited(_load(entry.path)) : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? Colors.white.withOpacity(0.22)
+                : Colors.transparent,
+            border: Border.all(
+              color: selected
+                  ? Colors.white.withOpacity(0.65)
+                  : Colors.transparent,
+            ),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: icon,
+        ),
+      ),
     );
   }
 
