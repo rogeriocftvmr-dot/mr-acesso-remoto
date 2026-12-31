@@ -497,8 +497,20 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
           Positioned.fill(
             child: DragTarget<MrQuadDragPayload>(
               onWillAcceptWithDetails: (details) =>
+                  details.data.localPaths.isNotEmpty ||
                   details.data.sourceIndex != widget.index,
               onAcceptWithDetails: (details) {
+                // MR build 29: soltou pasta/arquivo da tela local
+                // aqui: envia direto para a pasta da Area de
+                // Trabalho deste cliente, com aviso ao terminar.
+                if (details.data.localPaths.isNotEmpty) {
+                  unawaited(showQuadLocalPathsToCellFlow(
+                    context,
+                    details.data.localPaths,
+                    widget.index,
+                  ));
+                  return;
+                }
                 // Soltou a alça de outro quadrado aqui: copiar de lá
                 // já com este quadrado como destino marcado.
                 unawaited(showQuadCopyFlow(
@@ -510,17 +522,15 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
               builder: (context, candidateData, rejectedData) {
                 return DropTarget(
                   // Arrastar arquivo/pasta do Explorador do Windows
-                  // para cima do quadrado: vira o "copiado deste
-                  // computador" e abre o colar aqui.
+                  // para cima do quadrado: MR build 29, envia
+                  // direto para a pasta da Area de Trabalho deste
+                  // cliente e avisa ao terminar (sem folha).
                   onDragDone: (detail) async {
                     final paths =
                         detail.files.map((f) => f.path).toList();
-                    if (paths.isEmpty) return;
-                    final ok = await MrQuadTransferHub.instance
-                        .setClipboardFromLocalPaths(paths);
-                    if (ok && mounted) {
-                      unawaited(showQuadPasteFlow(context, widget.index));
-                    }
+                    if (paths.isEmpty || !mounted) return;
+                    unawaited(showQuadLocalPathsToCellFlow(
+                        context, paths, widget.index));
                   },
                   child: Stack(
                     children: [
@@ -533,9 +543,13 @@ class _QuadCellDesktopState extends State<QuadCellDesktop> {
                                   color: MyTheme.accent, width: 3),
                               color: MyTheme.accent.withOpacity(0.12),
                             ),
-                            child: const Center(
+                            child: Center(
                               child: Text(
-                                'Solte para copiar para cá',
+                                candidateData.any((d) =>
+                                        d?.localPaths.isNotEmpty ?? false)
+                                    ? 'Solte para enviar para a Área de '
+                                        'Trabalho daqui'
+                                    : 'Solte para copiar para cá',
                                 style: TextStyle(
                                   color: Colors.white,
                                   fontSize: 15,
