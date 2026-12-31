@@ -67,6 +67,7 @@ class MrWarmSession {
 
   int _attempts = 0;
   bool _displayRequested = false;
+  DateTime? _lastSwitchAt;
   bool _refreshRequested = false;
   bool _closed = false;
   bool get closed => _closed;
@@ -148,6 +149,7 @@ class MrWarmSession {
     firstImageAt = null;
     audioMutedByCell = false;
     _displayRequested = false;
+    _lastSwitchAt = null;
     _refreshRequested = false;
     _lastFrameAt = null;
     _lastReviveAt = null;
@@ -243,11 +245,18 @@ class MrWarmSession {
     // Celular nao tem textura: nada muda na build 49 aprovada.
     _textureRetryTimer?.cancel();
     if (_isDesktop) {
-      _textureRetryTimer = Timer.periodic(const Duration(seconds: 7), (_) {
+      _textureRetryTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
         if (_closed || _ffi != ffi || firstImageAt != null) {
           _textureRetryTimer?.cancel();
           return;
         }
+        // Build 30: igual ao gatilho do Android (quadro do
+        // monitor principal dispara a troca), o PC repete a
+        // assinatura da captura ate a primeira imagem. A 29
+        // mandava uma vez e marcava como pedido: se o nucleo
+        // descartava (antes da captura pronta), nunca mais
+        // pedia e o quadrado ficava Reconectando para sempre.
+        _requestDisplay(ffi);
         try {
           ffi.textureModel.mrEnsureTexture(displayIndex);
           final displays = ffi.ffiModel.pi.displays;
@@ -290,6 +299,7 @@ class MrWarmSession {
       // não refresca o último monitor físico no lugar dela
       // (quadrado mostraria a tela errada como se fosse a virtual).
       if (displayIndex >= pi.displays.length) return;
+      _requestDisplay(ffi);
       unawaited(
           bind.sessionRefresh(sessionId: ffi.sessionId, display: displayIndex));
     });
@@ -329,7 +339,20 @@ class MrWarmSession {
         _displayRequested = true;
         return;
       }
-      _displayRequested = true;
+      // Build 30 (comparacao com o Android certo): la o pedido
+      // NAO e marcado antes da primeira imagem — o quadro rgba
+      // do monitor principal chega, dispara a troca e so entao
+      // marca. No PC a 29 marcava no primeiro envio; envio
+      // descartado pelo nucleo (captura ainda nao pronta) virava
+      // Reconectando eterno, porque refresh nao assina captura.
+      // Agora repete a assinatura (freio de 2 s) ate a primeira
+      // imagem pousar; so ela marca o pedido como feito.
+      final now = DateTime.now();
+      if (_lastSwitchAt != null &&
+          now.difference(_lastSwitchAt!) < const Duration(seconds: 2)) {
+        return;
+      }
+      _lastSwitchAt = now;
       debugPrint(
           'MR pool: assinando captura $peerId monitor ${wanted + 1}');
       bind.sessionSwitchDisplay(
@@ -579,6 +602,7 @@ class MrWarmSession {
       } catch (e) {
         debugPrint('MR pool: textura ao adotar falhou: $e');
       }
+      _requestDisplay(ffiAdotada);
       requestRefresh();
     }
     // Build 34: adotada volta para o ritmo de grade (100 ms)
