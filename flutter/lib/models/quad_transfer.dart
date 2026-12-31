@@ -55,6 +55,75 @@ String mrQuadReadableSize(int bytes) {
   return '${gb.toStringAsFixed(gb < 10 ? 2 : 1)} GB';
 }
 
+/// Build 29 (PC): Area de Trabalho REAL deste computador.
+///
+/// So `home/Desktop` nao basta: com o OneDrive redirecionando a
+/// Area de Trabalho, a pasta visivel mora em
+/// `OneDrive/Desktop` (ou `OneDrive/Area de Trabalho`) e
+/// `home/Desktop` pode existir vazia/escondida — a quarta tela
+/// abria "vazia" e a pasta de recebidos nascia fora da area que
+/// ele ve. Candidatos: OneDrive/Consumer/Commercial e home,
+/// nomes Desktop e Area de Trabalho; vence quem tem a pasta de
+/// recebidos e mais itens (empate vazio prefere OneDrive, que e
+/// o redirecionamento). Nenhum candidato: cria home/Desktop.
+/// Sem home conhecida devolve vazio, nunca inventa caminho.
+String mrLocalDesktopRoot() {
+  String join(String dir, String name) =>
+      dir.endsWith(Platform.pathSeparator)
+          ? '$dir$name'
+          : '$dir${Platform.pathSeparator}$name';
+  final env = Platform.environment;
+  final home = env['USERPROFILE'] ?? env['HOME'] ?? '';
+  final bases = <String>[
+    if ((env['OneDrive'] ?? '').isNotEmpty) env['OneDrive']!,
+    if ((env['OneDriveConsumer'] ?? '').isNotEmpty)
+      env['OneDriveConsumer']!,
+    if ((env['OneDriveCommercial'] ?? '').isNotEmpty)
+      env['OneDriveCommercial']!,
+    if (home.isNotEmpty) home,
+  ];
+  final seen = <String>{};
+  String best = '';
+  var bestScore = -1;
+  for (var i = 0; i < bases.length; i++) {
+    for (final name in const ['Desktop', 'Área de Trabalho']) {
+      final candidate = join(bases[i], name);
+      if (!seen.add(candidate.toLowerCase())) continue;
+      final dir = Directory(candidate);
+      if (!dir.existsSync()) continue;
+      var score = i < bases.length - 1 ? 10 : 0;
+      try {
+        if (Directory(join(candidate, FileController.mrReceivedFolderName))
+            .existsSync()) {
+          score += 1000;
+        }
+        var count = 0;
+        for (final _ in dir.listSync(followLinks: false)) {
+          count++;
+          if (count >= 200) break;
+        }
+        score += count;
+      } catch (_) {
+        // Pasta sem leitura nao vence uma legivel.
+        score -= 100;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
+      }
+    }
+  }
+  if (best.isNotEmpty) return best;
+  if (home.isEmpty) return '';
+  final desktop = join(home, 'Desktop');
+  try {
+    Directory(desktop).createSync(recursive: true);
+    return desktop;
+  } catch (_) {
+    return Directory(home).existsSync() ? home : '';
+  }
+}
+
 /// Traduz os erros conhecidos do núcleo/host para pt-BR. O que não
 /// conhecemos volta como veio (melhor mostrar o erro real do que
 /// inventar uma explicação).
@@ -691,6 +760,10 @@ class MrQuadTransferHub {
     List<MrQuadCellRef> destinations, {
     Map<int, String> destDirs = const {},
     bool overwrite = false,
+    // MR build 29 (PC): arrastar/automatico cai na pasta fixa da
+    // Area de Trabalho do destino, criada sozinha, com aviso ao
+    // terminar. Pasta escolhida na mao (destDirs) continua valendo.
+    bool toDesktopFolder = false,
   }) async {
     final clip = clipboard.value;
     if (clip == null || destinations.isEmpty) return {};
@@ -705,6 +778,7 @@ class MrQuadTransferHub {
         clip,
         destDir: destDirs[cell.index],
         overwrite: overwrite,
+        toDesktopFolder: toDesktopFolder,
       );
       return MapEntry(cell.index, ok);
     }));
@@ -716,6 +790,7 @@ class MrQuadTransferHub {
     MrQuadClipboard clip, {
     String? destDir,
     required bool overwrite,
+    bool toDesktopFolder = false,
   }) async {
     final task = MrTransferTask(
       cellIndex: cell.index,
@@ -738,16 +813,32 @@ class MrQuadTransferHub {
                 : 'Não abriu a transferência deste cliente.');
         return false;
       }
-      final targetDir =
-          (destDir != null && destDir.isNotEmpty) ? destDir : aux.remoteHome;
+      final desktopFolder = toDesktopFolder &&
+          (destDir == null || destDir.isEmpty) &&
+          aux.remoteHome.isNotEmpty;
+      final targetDir = (destDir != null && destDir.isNotEmpty)
+          ? destDir
+          : desktopFolder
+              ? PathUtil.join(
+                  PathUtil.join(aux.remoteHome, 'Desktop', aux.remoteIsWindows),
+                  FileController.mrReceivedFolderName,
+                  aux.remoteIsWindows)
+              : aux.remoteHome;
       if (targetDir.isEmpty) {
         task.phase.value = MrTransferPhase.erro;
         task.error.value =
             'Não achei a pasta inicial deste cliente para colar.';
         return false;
       }
+      if (desktopFolder) {
+        // Pasta criada no destino antes de mandar; a escrita do
+        // nucleo tambem cria as pastas-pai.
+        await aux.remote.createDirWithRemote(targetDir, true);
+      }
       task.phase.value = MrTransferPhase.enviando;
-      task.detail.value = 'Enviando para ${cell.label}…';
+      task.detail.value = desktopFolder
+          ? 'Enviando para a Área de Trabalho de ${cell.label}…'
+          : 'Enviando para ${cell.label}…';
       final items = SelectedItems(isLocal: true);
       for (final item in clip.items) {
         items.add(Entry()
@@ -785,8 +876,12 @@ class MrQuadTransferHub {
       if (ok) {
         task.phase.value = MrTransferPhase.concluido;
         task.progress.value = 1;
-        task.detail.value = 'Chegou em ${cell.label} '
-            '(${clip.summary}).';
+        // MR build 29: aviso ao terminar dizendo onde esta.
+        task.detail.value = desktopFolder
+            ? 'Transferência terminou. Está na Área de Trabalho de '
+                '${cell.label}, na pasta '
+                '"${FileController.mrReceivedFolderName}".'
+            : 'Chegou em ${cell.label} (${clip.summary}).';
       }
       return ok;
     } catch (e) {
@@ -912,6 +1007,171 @@ class MrQuadTransferHub {
     } catch (_) {
       // Pasta temporária: o sistema limpa depois se ficar algo.
     }
+  }
+
+
+  /// Pasta fixa deste computador: Area de Trabalho +
+  /// [FileController.mrReceivedFolderName]. Vazia se nao achar a
+  /// pasta do usuario (nunca inventa caminho).
+  String localDesktopReceivedDir() {
+    // Mesma Area de Trabalho real da tela local (OneDrive
+    // incluido): recebido cai onde ele ve, nao numa Desktop
+    // escondida.
+    final desktop = mrLocalDesktopRoot();
+    if (desktop.isEmpty) return '';
+    return _joinLocal(desktop, FileController.mrReceivedFolderName);
+  }
+
+  /// MR build 29 (PC): o copiado (baixado de um quadrado remoto)
+  /// cai NESTE computador, na pasta da Area de Trabalho, com
+  /// barrinha no quadrado local e aviso ao terminar. Nome que ja
+  /// existe ganha " (2)", " (3)"... nunca sobrescreve calado.
+  Future<bool> deliverClipboardToLocalDesktop(int localCellIndex) async {
+    final clip = clipboard.value;
+    if (clip == null) return false;
+    final task = MrTransferTask(
+      cellIndex: localCellIndex,
+      label: 'Este computador',
+      peerId: '',
+    );
+    tasks[localCellIndex] = task;
+    final destDir = localDesktopReceivedDir();
+    if (destDir.isEmpty) {
+      task.phase.value = MrTransferPhase.erro;
+      task.error.value =
+          'Não achei a Área de Trabalho deste computador.';
+      return false;
+    }
+    task.phase.value = MrTransferPhase.enviando;
+    task.detail.value =
+        'Guardando na Área de Trabalho deste computador…';
+    try {
+      await Directory(destDir).create(recursive: true);
+      final total = clip.totalSize;
+      var copied = 0;
+      void onBytes(int n) {
+        copied += n;
+        if (total > 0) {
+          task.progress.value = (copied / total).clamp(0.0, 1.0);
+          task.detail.value =
+              'Guardando na Área de Trabalho deste computador: '
+              '${mrQuadReadableSize(copied)} de '
+              '${mrQuadReadableSize(total)}';
+        }
+      }
+
+      for (final item in clip.items) {
+        if (task.cancelRequested) {
+          task.phase.value = MrTransferPhase.cancelado;
+          task.detail.value =
+              'Cancelado. O que já tinha chegado ficou na pasta.';
+          return false;
+        }
+        final dest = await _freeLocalPath(_joinLocal(destDir, item.name),
+            isDir: item.isDir);
+        final ok = item.isDir
+            ? await _copyLocalDir(item.localPath, dest, task, onBytes)
+            : await _copyLocalFile(item.localPath, dest, task, onBytes);
+        if (!ok) {
+          if (task.cancelRequested) {
+            task.phase.value = MrTransferPhase.cancelado;
+            task.detail.value =
+                'Cancelado. O que já tinha chegado ficou na pasta.';
+          }
+          return false;
+        }
+      }
+      task.phase.value = MrTransferPhase.concluido;
+      task.progress.value = 1;
+      task.detail.value =
+          'Transferência terminou. Está na Área de Trabalho deste '
+          'computador, na pasta '
+          '"${FileController.mrReceivedFolderName}".';
+      return true;
+    } catch (e) {
+      task.phase.value = MrTransferPhase.erro;
+      task.error.value = mrQuadTranslateError(e.toString());
+      return false;
+    }
+  }
+
+  Future<String> _freeLocalPath(String path,
+      {required bool isDir}) async {
+    if (await FileSystemEntity.type(path) ==
+        FileSystemEntityType.notFound) {
+      return path;
+    }
+    final sep = path.lastIndexOf(Platform.pathSeparator);
+    final dir = sep >= 0 ? path.substring(0, sep) : '';
+    final name = sep >= 0 ? path.substring(sep + 1) : path;
+    var stem = name;
+    var ext = '';
+    if (!isDir) {
+      final dot = name.lastIndexOf('.');
+      if (dot > 0) {
+        stem = name.substring(0, dot);
+        ext = name.substring(dot);
+      }
+    }
+    for (var n = 2; n < 1000; n++) {
+      final candidate = _joinLocal(dir, '$stem ($n)$ext');
+      if (await FileSystemEntity.type(candidate) ==
+          FileSystemEntityType.notFound) {
+        return candidate;
+      }
+    }
+    return path;
+  }
+
+  Future<bool> _copyLocalFile(String from, String to,
+      MrTransferTask task, void Function(int) onBytes) async {
+    final source = File(from);
+    if (!await source.exists()) {
+      task.phase.value = MrTransferPhase.erro;
+      task.error.value = 'O arquivo copiado sumiu deste aparelho. '
+          'Copie de novo do quadrado de origem.';
+      return false;
+    }
+    final sink = File(to).openWrite();
+    try {
+      await for (final chunk in source.openRead()) {
+        if (task.cancelRequested) {
+          await sink.close();
+          return false;
+        }
+        sink.add(chunk);
+        onBytes(chunk.length);
+      }
+      await sink.flush();
+      await sink.close();
+      return true;
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  Future<bool> _copyLocalDir(String from, String to,
+      MrTransferTask task, void Function(int) onBytes) async {
+    final source = Directory(from);
+    await Directory(to).create(recursive: true);
+    if (!await source.exists()) return true;
+    await for (final entity
+        in source.list(recursive: false, followLinks: false)) {
+      if (task.cancelRequested) return false;
+      final name = entity.path
+          .split(Platform.pathSeparator)
+          .where((part) => part.isNotEmpty)
+          .last;
+      final dest = _joinLocal(to, name);
+      final ok = entity is Directory
+          ? await _copyLocalDir(entity.path, dest, task, onBytes)
+          : await _copyLocalFile(entity.path, dest, task, onBytes);
+      if (!ok) return false;
+    }
+    return true;
   }
 
   /// Limpa o copiado (e apaga a pasta temporária, se veio de cliente).
