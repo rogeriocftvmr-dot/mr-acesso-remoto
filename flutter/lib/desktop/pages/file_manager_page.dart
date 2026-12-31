@@ -91,6 +91,12 @@ class _FileManagerPageState extends State<FileManagerPage>
 
   late FFI _ffi;
 
+  // MR build 29: aviso ao terminar. Vigia os trabalhos desta tela
+  // e avisa uma vez so, dizendo onde caiu (pasta na Area de
+  // Trabalho de quem recebe). Cancelado/pulado nao avisa.
+  StreamSubscription<dynamic>? _jobSubscription;
+  final Set<int> _jobsAvisados = {};
+
   FileModel get model => _ffi.fileModel;
   JobController get jobController => model.jobController;
 
@@ -121,10 +127,67 @@ class _FileManagerPageState extends State<FileManagerPage>
       widget.tabController?.onSelected?.call(widget.id);
     });
     WidgetsBinding.instance.addObserver(this);
+    // Trabalho ja concluido ao abrir nao gera aviso velho.
+    for (final job in jobController.jobTable) {
+      if (job.state == JobState.done) _jobsAvisados.add(job.id);
+    }
+    _jobSubscription = jobController.jobTable.listen((_) {
+      _avisarTransferenciasTerminadas();
+    });
+  }
+
+  void _avisarTransferenciasTerminadas() {
+    if (!mounted) return;
+    final jobs = jobController.jobTable
+        .where((job) => job.type == JobType.transfer)
+        .toList();
+    for (final job in jobs) {
+      if (job.state != JobState.done || _jobsAvisados.contains(job.id)) {
+        continue;
+      }
+      // Cancelado/pulado terminou sem entregar: sem aviso de sucesso.
+      // Trabalho vindo do outro lado para outra pasta tambem nao:
+      // o aviso promete a pasta da Area de Trabalho, so vale para
+      // ela (job.to vazio = envio desta tela, destino ja e ela).
+      if (job.err == 'cancel' ||
+          job.err == 'skipped' ||
+          (job.to.isNotEmpty &&
+              !job.to.contains(FileController.mrReceivedFolderName))) {
+        _jobsAvisados.add(job.id);
+        continue;
+      }
+      // Varios itens do mesmo sentido: avisa uma vez, quando o
+      // ultimo terminar (pausado na mao nao segura o aviso).
+      final aindaAndando = jobs.any((outro) =>
+          outro.isRemoteToLocal == job.isRemoteToLocal &&
+          (outro.state == JobState.inProgress ||
+              outro.state == JobState.none));
+      if (aindaAndando) continue;
+      final terminados = jobs
+          .where((outro) =>
+              outro.isRemoteToLocal == job.isRemoteToLocal &&
+              outro.state == JobState.done &&
+              outro.err != 'cancel' &&
+              outro.err != 'skipped' &&
+              !_jobsAvisados.contains(outro.id))
+          .toList();
+      for (final terminado in terminados) {
+        _jobsAvisados.add(terminado.id);
+      }
+      final onde = job.isRemoteToLocal
+          ? 'na Área de Trabalho deste computador'
+          : 'na Área de Trabalho do computador remoto';
+      showToast(
+        'Transferência terminou. Está $onde, na pasta '
+        '"${FileController.mrReceivedFolderName}".',
+        timeout: const Duration(seconds: 6),
+      );
+    }
   }
 
   @override
   void dispose() {
+    _jobSubscription?.cancel();
     model.close().whenComplete(() {
       _ffi.close();
       _ffi.dialogManager.dismissAll();
@@ -277,8 +340,12 @@ class _FileManagerPageState extends State<FileManagerPage>
                                     )).marginOnly(top: 6),
                               ),
                               Offstage(
+                                // MR build 29: barrinha aparece ja
+                                // ao apertar Enviar/Receber (aguardando
+                                // tambem), nao so transferindo.
                                 offstage: item.type != JobType.transfer ||
-                                    item.state != JobState.inProgress,
+                                    item.state == JobState.done ||
+                                    item.state == JobState.error,
                                 child: LinearPercentIndicator(
                                   animateFromLastPercent: true,
                                   center: SizedBox.expand(
@@ -416,7 +483,7 @@ class _FileManagerPageState extends State<FileManagerPage>
         ..size = FileSystemEntity.isDirectorySync(f.path) ? 0 : f.lengthSync());
     }
     final otherSideData = model.localController.directoryData();
-    model.remoteController.sendFiles(items, otherSideData);
+    model.remoteController.sendFilesToDesktopFolder(items, otherSideData);
   }
 }
 
@@ -584,10 +651,29 @@ class _FileManagerViewState extends State<FileManagerView> {
                                   );
                                 }
                               })),
-                      Text(isLocal
-                              ? translate("Local Computer")
-                              : translate("Remote Computer"))
-                          .marginOnly(left: 8.0)
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(isLocal
+                                    ? translate("Local Computer")
+                                    : translate("Remote Computer"))
+                                .marginOnly(left: 8.0),
+                            Text(
+                              isLocal
+                                  ? 'Selecione e aperte Enviar: cai na pasta '
+                                      '"MR Acesso Remoto - Arquivos recebidos" '
+                                      'na Área de Trabalho do remoto.'
+                                  : 'Selecione e aperte Receber: cai na pasta '
+                                      '"MR Acesso Remoto - Arquivos recebidos" '
+                                      'na Área de Trabalho deste computador.',
+                              style: TextStyle(
+                                  fontSize: 11, color: MyTheme.darkGray),
+                            ).marginOnly(left: 8.0, top: 2.0),
+                          ],
+                        ),
+                      )
                     ],
                   ),
                   preferredSize: Size(double.infinity, 70))
@@ -950,13 +1036,16 @@ class _FileManagerViewState extends State<FileManagerView> {
                         ? () {
                             final otherSideData =
                                 controller.getOtherSideDirectoryData();
-                            controller.sendFiles(selectedItems, otherSideData);
+                            // MR build 29: destino fixo e simples,
+                            // pasta na Área de Trabalho de quem recebe.
+                            controller.sendFilesToDesktopFolder(
+                                selectedItems, otherSideData);
                             selectedItems.clear();
                           }
                         : null,
                     icon: isLocal
                         ? Text(
-                            translate('Send'),
+                            'Enviar p/ remoto',
                             textAlign: TextAlign.right,
                             style: TextStyle(
                               color: selectedItems.items.isEmpty
@@ -994,7 +1083,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                                 : Colors.white),
                           )
                         : Text(
-                            translate(isWeb ? 'Download' : 'Receive'),
+                            isWeb ? translate('Download') : 'Receber do remoto',
                             style: TextStyle(
                               color: selectedItems.items.isEmpty
                                   ? Theme.of(context).brightness ==
