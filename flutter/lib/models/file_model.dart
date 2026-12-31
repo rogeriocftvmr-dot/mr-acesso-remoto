@@ -634,6 +634,40 @@ class FileController {
     }
   }
 
+  /// MR build 29: pasta fixa de destino na Área de Trabalho do
+  /// computador que recebe, criada sozinha. Facil de achar dos
+  /// dois lados: local -> remoto e remoto -> local caem na
+  /// mesma pasta nomeada na Área de Trabalho do destino.
+  static const String mrReceivedFolderName =
+      'MR Acesso Remoto - Arquivos recebidos';
+
+  /// Selecionou, apertou Enviar/Receber: vai direto para
+  /// <home do destino>/Desktop/[mrReceivedFolderName], sem o
+  /// usuario precisar navegar ate a pasta do outro lado.
+  /// Sem home conhecida do destino, cai na pasta atual do outro
+  /// lado com a mesma subpasta (nunca solto sem pasta).
+  Future<void> sendFilesToDesktopFolder(
+      SelectedItems items, DirectoryData otherSideData) async {
+    if (items.isLocal != isLocal) {
+      return;
+    }
+    final otherIsWindows = otherSideData.options.isWindows;
+    final home = otherSideData.options.home;
+    final base = home.isNotEmpty
+        ? PathUtil.join(home, 'Desktop', otherIsWindows)
+        : otherSideData.directory.path;
+    final dest =
+        PathUtil.join(base, mrReceivedFolderName, otherIsWindows);
+    // Cria a pasta no destino antes de mandar (isRemote: true =
+    // computador remoto, false = este computador; o destino e
+    // sempre o outro lado). A escrita do nucleo tambem cria as
+    // pastas-pai, entao pasta vazia selecionada nao se perde.
+    await createDirWithRemote(dest, isLocal);
+    final destData =
+        DirectoryData(FileDirectory()..path = dest, otherSideData.options);
+    await sendFiles(items, destData);
+  }
+
   /// sendFiles from current side (FileController.isLocal) to other side (SelectedItems).
   Future<void> sendFiles(
       SelectedItems items, DirectoryData otherSideData) async {
