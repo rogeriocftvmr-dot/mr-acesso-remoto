@@ -291,7 +291,12 @@ class _RemotePageState extends State<RemotePage>
         // registrado no nucleo (quadro de tamanho diferente e
         // descartado la e a telinha nunca aparece).
         final display = widget.display ?? _ffi.ffiModel.pi.currentDisplay;
-        _ffi.textureModel.mrEnsureTexture(display);
+        // Build 31: quadrado do quad pinta imagem direta igual
+        // ao celular (sem textura); so garante textura quem
+        // ainda usa textura (sessao principal/DVR).
+        if (_ffi.imageModel.useTextureRender) {
+          _ffi.textureModel.mrEnsureTexture(display);
+        }
         final displays = _ffi.ffiModel.pi.displays;
         if (display >= 0 && display < displays.length) {
           bind.sessionSetSize(
