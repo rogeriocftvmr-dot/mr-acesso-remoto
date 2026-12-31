@@ -27,8 +27,21 @@ class _PixelbufferTexture {
   // do nucleo (registerPixelbufferTexture 0) — quadrado preso em
   // Conectando e programa pesado. Criacao pendente nao e morta.
   bool _createFailed = false;
-  bool get mrDead => _createFailed;
-  bool get mrAlive => _id != null && _id != -1;
+  bool _registered = false;
+  bool _destroyed = false;
+  // Build 29: pendente para sempre tambem e morta. A 27/28 so
+  // recriavam falha explicita; criacao cujo callback nunca
+  // volta (textura nascida no pre-aquecimento, sem quadrado
+  // montado) parecia "criando" eternamente e o quadrado ficava
+  // em Conectando. Prazo largo (6 s) e garantia repetida so
+  // enquanto nao ha imagem (pool), sem ciclo a cada build.
+  bool get mrDead =>
+      _createFailed ||
+      (!_registered &&
+          _createdAt != null &&
+          DateTime.now().difference(_createdAt!) >
+              const Duration(seconds: 6));
+  bool get mrAlive => _registered && _id != null && _id != -1;
 
   final textureRenderer = TextureRgbaRenderer();
 
@@ -39,8 +52,13 @@ class _PixelbufferTexture {
     _textureKey = bind.getNextTextureKey();
     _sessionId = sessionId;
     _createdAt = DateTime.now();
+    _destroyed = false;
+    _registered = false;
 
     textureRenderer.createTexture(_textureKey).then((id) async {
+      // Build 29: callback atrasado de textura ja destruida nao
+      // ressuscita registro por cima da textura nova.
+      if (_destroyed) return;
       _id = id;
       if (id == -1) _createFailed = true;
       if (id != -1) {
@@ -53,7 +71,9 @@ class _PixelbufferTexture {
           _createFailed = true;
           return;
         }
+        if (_destroyed) return;
         platformFFI.registerPixelbufferTexture(sessionId, display, ptr);
+        _registered = true;
         debugPrint(
             "create pixelbuffer texture: peerId: ${ffi.id} display:$_display, textureId:$id, texturePtr:$ptr");
       }
@@ -65,6 +85,7 @@ class _PixelbufferTexture {
   }
 
   destroy(bool unregisterTexture, FFI ffi) async {
+    _destroyed = true;
     if (!_destroying && _textureKey != -1 && _sessionId != null) {
       _destroying = true;
       if (unregisterTexture) {
@@ -95,8 +116,18 @@ class _GpuTexture {
   // 3 s: registerGpuTexture(0) derrubava o stream, a primeira
   // imagem nunca pousava e o quad ficava so carregando, pesado.
   bool _createFailed = false;
-  bool get mrDead => support && _createFailed;
-  bool get mrAlive => _id != null;
+  bool _registered = false;
+  bool _destroyed = false;
+  // Build 29: idem pixelbuffer — pendente ha mais de 6 s sem
+  // registrar no nucleo e morta e recria na garantia do pool.
+  bool get mrDead =>
+      support &&
+      (_createFailed ||
+          (!_registered &&
+              _createdAt != null &&
+              DateTime.now().difference(_createdAt!) >
+                  const Duration(seconds: 6)));
+  bool get mrAlive => _registered && _id != null;
 
   int get display => _display;
 
@@ -109,8 +140,11 @@ class _GpuTexture {
       _sessionId = sessionId;
       _display = d;
       _createdAt = DateTime.now();
+      _destroyed = false;
+      _registered = false;
 
       gpuTextureRenderer.registerTexture().then((id) async {
+        if (_destroyed) return;
         _id = id;
         if (id == null) _createFailed = true;
         if (id != null) {
@@ -119,7 +153,9 @@ class _GpuTexture {
           final output = await gpuTextureRenderer.output(id);
           _output = output;
           if (output != null) {
+            if (_destroyed) return;
             platformFFI.registerGpuTexture(sessionId, d, output);
+            _registered = true;
           } else {
             // Build 28: id chegou mas output null = nunca registra
             // no nucleo. Antes parecia viva (mrAlive) e nunca
@@ -137,6 +173,7 @@ class _GpuTexture {
   }
 
   destroy(bool unregisterTexture, FFI ffi) async {
+    _destroyed = true;
     // must stop texture render, render unregistered texture cause crash
     if (!_destroying && support && _sessionId != null && _textureId != -1) {
       _destroying = true;
