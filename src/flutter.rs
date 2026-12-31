@@ -226,7 +226,7 @@ pub unsafe extern "C" fn free_c_args(ptr: *mut *mut c_char, len: c_int) {
 #[cfg(windows)]
 #[no_mangle]
 pub unsafe extern "C" fn get_rustdesk_app_name(buffer: *mut u16, length: i32) -> i32 {
-    let name = crate::platform::wide_string("MR Acesso Remoto");
+    let name = crate::platform::wide_string(&crate::get_app_name());
     if length > name.len() as i32 {
         std::ptr::copy_nonoverlapping(name.as_ptr(), buffer, name.len());
         return 0;
@@ -272,28 +272,12 @@ impl Default for FlutterHandler {
     }
 }
 
-#[derive(Clone)]
+#[derive(Default, Clone)]
 struct RgbaData {
     // SAFETY: [rgba] is guarded by [rgba_valid], and it's safe to reach [rgba] with `rgba_valid == true`.
     // We must check the `rgba_valid` before reading [rgba].
     data: Vec<u8>,
     valid: bool,
-    // MR Acesso Remoto (build 31): quando o buffer ficou válido.
-    // Buffer válido velho = a UI não buscou (evento perdido,
-    // decodificação travada, sessão adotada do pool): sem idade,
-    // todo quadro novo era descartado para sempre e a tela
-    // congelava na última imagem.
-    valid_since: Option<std::time::Instant>,
-}
-
-impl Default for RgbaData {
-    fn default() -> Self {
-        Self {
-            data: Vec::new(),
-            valid: false,
-            valid_since: None,
-        }
-    }
 }
 
 pub type FlutterRgbaRendererPluginOnRgba = unsafe extern "C" fn(
@@ -1134,7 +1118,6 @@ impl InvokeUiSession for FlutterHandler {
     fn next_rgba(&self, _display: usize) {
         if let Some(rgba_data) = self.display_rgbas.write().unwrap().get_mut(&_display) {
             rgba_data.valid = false;
-            rgba_data.valid_since = None;
         }
     }
 
@@ -1230,46 +1213,32 @@ impl FlutterHandler {
         let mut rgba_write_lock = self.display_rgbas.write().unwrap();
         if let Some(rgba_data) = rgba_write_lock.get_mut(&display) {
             if rgba_data.valid {
-                // MR Acesso Remoto (build 31): buffer válido há
-                // mais de 800 ms é quadro que a UI não buscou.
-                // Descartar o novo para sempre congelava a tela
-                // (quad/DVR adotando sessão do pool). Quadro novo
-                // substitui o velho e avisa de novo.
-                let stale = rgba_data
-                    .valid_since
-                    .map(|since| since.elapsed() > std::time::Duration::from_millis(800))
-                    .unwrap_or(true);
-                if !stale {
-                    return;
-                }
+                return;
+            } else {
+                rgba_data.valid = true;
             }
-            rgba_data.valid = true;
-            rgba_data.valid_since = Some(std::time::Instant::now());
             // Return the rgba buffer to the video handler for reusing allocated rgba buffer.
             std::mem::swap::<Vec<u8>>(&mut rgba.raw, &mut rgba_data.data);
         } else {
             let mut rgba_data = RgbaData::default();
             std::mem::swap::<Vec<u8>>(&mut rgba.raw, &mut rgba_data.data);
             rgba_data.valid = true;
-            rgba_data.valid_since = Some(std::time::Instant::now());
             rgba_write_lock.insert(display, rgba_data);
         }
         drop(rgba_write_lock);
 
         let mut is_sent = false;
+        let is_multi_sessions = self.is_multi_ui_session();
         for h in self.session_handlers.read().unwrap().values() {
             // The soft renderer does not support multi-displays session for now.
             if h.displays.len() > 1 {
                 continue;
             }
-            // MR Acesso Remoto (build 31): só avisa o handler que
-            // está neste monitor, mesmo com um handler só (irmã do
-            // quad tem handler próprio). Quadro do monitor antigo
-            // chegando depois da troca sobrescrevia a imagem e
-            // consumia o buffer do monitor certo. Handler sem
-            // monitor definido ainda (início da sessão) recebe.
-            if !h.displays.is_empty() && !h.displays.contains(&display) {
-                continue;
+            // If there're multiple ui sessions, we only notify the ui session that has the display.
+            if is_multi_sessions {
+                if !h.displays.contains(&display) {
+                    continue;
+                }
             }
             if let Some(stream) = &h.event_stream {
                 stream.add(EventToUI::Rgba(display));
@@ -1286,7 +1255,6 @@ impl FlutterHandler {
         if !is_sent {
             if let Some(rgba_data) = self.display_rgbas.write().unwrap().get_mut(&display) {
                 rgba_data.valid = false;
-                rgba_data.valid_since = None;
             }
         }
     }
@@ -2295,8 +2263,7 @@ pub mod sessions {
             let mut write_lock = s.ui_handler.session_handlers.write().unwrap();
             if let Some(h) = write_lock.get_mut(&session_id) {
                 h.displays = value.iter().map(|x| *x as usize).collect::<_>();
-                // MR Acesso Remoto (build 31): sem cfg — o refresh
-                // pós-troca vale no celular também (abaixo).
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 let displays_refresh = value.clone();
                 if value.len() == 1 {
                     // Switch display.
@@ -2306,7 +2273,11 @@ pub mod sessions {
                     // Reset the valid flag of the display.
                     s.next_rgba(value[0] as usize);
 
-                    if !is_desktop {
+                    if !is_desktop || s.lc.read().unwrap().mr_sibling {
+                        // MR build 31: irma assina a captura do
+                        // monitor dela igual ao celular
+                        // (capture_displays direto), sem depender
+                        // do caminho de textura do desktop.
                         s.capture_displays(vec![], vec![], value);
                     } else {
                         // Check if other displays are needed.
@@ -2329,12 +2300,7 @@ pub mod sessions {
                 // One more key frame (first frame) will be sent because the refresh message.
                 // 2. If this display is currently captured -> Not refresh -> Message "Refresh display" is required.
                 // Without the message, the control side cannot see the latest display image.
-                //
-                // MR Acesso Remoto (build 31): vale também no
-                // celular. Antes o refresh pós-troca era só desktop
-                // e o quadrado/quadro que trocava de monitor (ou
-                // reassinava a captura para destravar) ficava preto
-                // esperando a tela do cliente se mexer.
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
                     let is_support_multi_ui_session = crate::common::is_support_multi_ui_session(
                         &s.ui_handler.peer_info.read().unwrap().version,
@@ -2358,6 +2324,21 @@ pub mod sessions {
         // nasce como sessão de verdade e o `session_start_` spawna o
         // `io_loop` dela. Quem não é irmã mantém a chave de sempre.
         let mr_sibling = session.lc.read().unwrap().mr_sibling;
+        // MR Acesso Remoto (build 31, so PC): irma do quad pinta
+        // igual ao celular, imagem direta (rgba), sem textura.
+        // No Android o quad sobe rapidinho por esse caminho; no
+        // PC a irma caia no caminho de textura e a primeira
+        // imagem nunca pousava com varias sessoes ao mesmo tempo
+        // (Conectando/Reconectando, telas vivas tela por tela).
+        // So esta sessao irma desliga; a principal continua
+        // textura como sempre.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if mr_sibling {
+            session
+                .ui_handler
+                .use_texture_render
+                .store(false, Ordering::Relaxed);
+        }
         let key = (
             session.get_id(),
             conn_type,
