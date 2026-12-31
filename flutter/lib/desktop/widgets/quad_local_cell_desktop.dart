@@ -1,20 +1,27 @@
 // Caminho no repositório: flutter/lib/desktop/widgets/quad_local_cell_desktop.dart
-// Quad 2x2 do PC — MR Acesso Remoto (build 30).
+// Quad 2x2 do PC — MR Acesso Remoto (build 31).
 // NADA com o nome do aplicativo original aparece em nenhum texto
 // visível deste arquivo.
 //
-// Quarta tela LOCAL opcional do quad: painel escuro com a Área de
-// Trabalho e as pastas DESTE computador. Nunca captura a própria
-// tela nem mostra o próprio quad (sem espelho infinito): não há
-// RemotePage nem sessão remota aqui, só a lista de pastas/arquivos
-// locais. Arrastar a alça de uma pasta/arquivo daqui para um
+// Tela LOCAL do quad (build 31, print dele 31/12 19:55): captura
+// REAL da Área de Trabalho deste computador, mesma qualidade e
+// imagem — papel de parede, ícones e barra de tarefas de verdade,
+// não desenho. Sem espelho infinito: antes de capturar, a janela
+// do programa sai da captura (WDA_EXCLUDEFROMCAPTURE), então o
+// quad nunca aparece dentro da própria tela local. Se o Windows
+// não aceitar excluir a janela, NÃO captura (cairia no espelho):
+// mostra as pastas e avisa. Pastas continuam no botão de pastas
+// para arrastar arquivo local -> remoto. Arrastar a alça de uma pasta/arquivo daqui para um
 // quadrado remoto envia para a pasta da Área de Trabalho daquele
 // cliente; arrastar a alça de um quadrado remoto para cá traz o
 // escolhido para a pasta da Área de Trabalho deste computador.
 // Nos dois sentidos a barrinha fica no quadrado e o aviso ao
 // terminar diz onde está (quad_transfer.dart/quad_transfer_sheet.dart).
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -55,6 +62,13 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
   String _error = '';
   MrTransferTask? _refreshedForTask;
   String? _selectedPath;
+  // Build 31: captura real da Area de Trabalho.
+  ui.Image? _capture;
+  Timer? _captureTimer;
+  bool _capturing = false;
+  bool _showFolders = false;
+  String _captureError = '';
+  final _MrDesktopCapture _desktopCapture = _MrDesktopCapture();
 
   QuadModel get _model => widget.model;
   bool get _isSelected => _model.selectedIndex.value == widget.index;
@@ -71,7 +85,59 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
     super.initState();
     _current = _desktopRoot;
     unawaited(_load(_current, initial: true));
+    if (Platform.isWindows) {
+      unawaited(_captureDesktop());
+      _captureTimer = Timer.periodic(
+          const Duration(milliseconds: 700), (_) => _captureDesktop());
+    }
   }
+
+  @override
+  void dispose() {
+    _captureTimer?.cancel();
+    _desktopCapture.restore();
+    _capture?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _captureDesktop() async {
+    if (_capturing || !mounted) return;
+    _capturing = true;
+    try {
+      final shot = _desktopCapture.capture();
+      if (shot == null) {
+        if (mounted && _captureError.isEmpty) {
+          setState(() => _captureError =
+              'Este Windows não deixou excluir o quad da captura. '
+              'Para não virar espelho infinito, mostro as pastas.');
+        }
+        return;
+      }
+      final completer = Completer<ui.Image>();
+      ui.decodeImageFromPixels(shot.bytes, shot.width, shot.height,
+          ui.PixelFormat.bgra8888, completer.complete);
+      final image = await completer.future;
+      if (!mounted) {
+        image.dispose();
+        return;
+      }
+      final old = _capture;
+      setState(() {
+        _capture = image;
+        _captureError = '';
+      });
+      old?.dispose();
+    } catch (_) {
+      if (mounted && _captureError.isEmpty) {
+        setState(() => _captureError =
+            'Não consegui capturar a Área de Trabalho real. '
+            'Mostro as pastas.');
+      }
+    } finally {
+      _capturing = false;
+    }
+  }
+
 
   Future<void> _load(String dir,
       {bool initial = false, bool fallback = true}) async {
@@ -224,8 +290,17 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
             () => _model.focusedIndex.value =
                 _isFocused ? null : widget.index,
           ),
-          _miniBarButton(Icons.refresh, 'Atualizar pastas',
-              () => unawaited(_load(_current))),
+          _miniBarButton(
+            _showFolders ? Icons.photo : Icons.folder_open,
+            _showFolders
+                ? 'Ver Área de Trabalho real'
+                : 'Pastas para arrastar arquivo',
+            () => setState(() => _showFolders = !_showFolders),
+          ),
+          _miniBarButton(Icons.refresh, 'Atualizar', () {
+            unawaited(_load(_current));
+            unawaited(_captureDesktop());
+          }),
           _miniBarButton(
               Icons.swap_horiz, 'Trocar por tela remota', widget.onChange),
           _miniBarButton(
@@ -249,7 +324,7 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
       builder: (context, candidateData, rejectedData) {
         return Stack(
           children: [
-            Positioned.fill(child: _buildFolderList()),
+            Positioned.fill(child: _buildLocalBody()),
             if (candidateData.isNotEmpty)
               Positioned.fill(
                 child: Container(
@@ -283,7 +358,37 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
     );
   }
 
-  // Build 30: tela local e AREA DE TRABALHO VISUAL, nao lista de
+  // Build 31: padrao e a captura REAL (papel de parede, icones e
+  // barra de tarefas de verdade, enquadrada inteira sem cortar).
+  // Pastas so no botao, para arrastar arquivo local -> remoto.
+  Widget _buildLocalBody() {
+    if (_showFolders || _capture == null) {
+      return Column(
+        children: [
+          if (_captureError.isNotEmpty && !_showFolders)
+            Container(
+              width: double.infinity,
+              color: const Color(0xFF3A2A00),
+              padding: const EdgeInsets.all(8),
+              child: Text(_captureError,
+                  style: const TextStyle(
+                      color: Colors.white, fontSize: 12)),
+            ),
+          Expanded(child: _buildFolderList()),
+        ],
+      );
+    }
+    return Container(
+      color: Colors.black,
+      child: RawImage(
+        image: _capture,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
+      ),
+    );
+  }
+
+  // Build 30: pastas da Area de Trabalho (botao de pastas).
   // arquivos. Papel de parede proprio (nunca captura da tela, sem
   // espelho do quad), icones das pastas/arquivos da Area de
   // Trabalho real em grade como no Windows, clique seleciona,
@@ -559,6 +664,183 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
       return mrQuadReadableSize(File(path).lengthSync());
     } catch (_) {
       return 'Arquivo deste computador';
+    }
+  }
+}
+
+
+class _MrShot {
+  final Uint8List bytes;
+  final int width;
+  final int height;
+  const _MrShot(this.bytes, this.width, this.height);
+}
+
+// Captura real da Area de Trabalho no Windows, sem espelho:
+// WDA_EXCLUDEFROMCAPTURE tira a janela do programa de qualquer
+// captura; so entao o BitBlt da tela pega papel de parede, icones
+// e barra de tarefas reais, em resolucao cheia (mesma qualidade).
+// Se excluir falhar, devolve null e nada e capturado.
+class _MrDesktopCapture {
+  static const int _wdaNone = 0x00;
+  static const int _wdaExcludeFromCapture = 0x11;
+  static const int _smXVirtualScreen = 76;
+  static const int _smYVirtualScreen = 77;
+  static const int _smCxVirtualScreen = 78;
+  static const int _smCyVirtualScreen = 79;
+  static const int _srccopy = 0x00CC0020;
+  static const int _dibRgbColors = 0;
+
+  int _hwnd = 0;
+  bool _excluded = false;
+  bool _failed = false;
+
+  DynamicLibrary get _user32 => DynamicLibrary.open('user32.dll');
+  DynamicLibrary get _gdi32 => DynamicLibrary.open('gdi32.dll');
+  DynamicLibrary get _kernel32 => DynamicLibrary.open('kernel32.dll');
+
+  bool _excludeOwnWindow() {
+    if (_excluded) return true;
+    if (_failed) return false;
+    try {
+      final getForeground = _user32.lookupFunction<IntPtr Function(),
+          int Function()>('GetForegroundWindow');
+      final getPid = _kernel32.lookupFunction<Uint32 Function(),
+          int Function()>('GetCurrentProcessId');
+      final getWindowPid = _user32.lookupFunction<
+          Uint32 Function(IntPtr, Pointer<Uint32>),
+          int Function(int, Pointer<Uint32>)>(
+          'GetWindowThreadProcessId');
+      final setAffinity = _user32.lookupFunction<
+          Int32 Function(IntPtr, Uint32),
+          int Function(int, int)>('SetWindowDisplayAffinity');
+      final hwnd = getForeground();
+      if (hwnd == 0) return false;
+      // So exclui se a janela da frente for deste programa.
+      final pidPtr = Pointer<Uint32>.fromAddress(
+          _kernel32.lookupFunction<IntPtr Function(Uint32, IntPtr),
+              int Function(int, int)>('GlobalAlloc')(0, 4));
+      var ownerPid = 0;
+      if (pidPtr.address != 0) {
+        getWindowPid(hwnd, pidPtr);
+        ownerPid = pidPtr.value;
+        _kernel32.lookupFunction<IntPtr Function(IntPtr),
+            int Function(int)>('GlobalFree')(pidPtr.address);
+      }
+      if (ownerPid != getPid()) return false;
+      if (setAffinity(hwnd, _wdaExcludeFromCapture) == 0) {
+        _failed = true;
+        return false;
+      }
+      _hwnd = hwnd;
+      _excluded = true;
+      return true;
+    } catch (_) {
+      _failed = true;
+      return false;
+    }
+  }
+
+  void restore() {
+    if (!_excluded || _hwnd == 0) return;
+    try {
+      _user32.lookupFunction<Int32 Function(IntPtr, Uint32),
+          int Function(int, int)>(
+          'SetWindowDisplayAffinity')(_hwnd, _wdaNone);
+    } catch (_) {}
+    _excluded = false;
+  }
+
+  _MrShot? capture() {
+    if (!Platform.isWindows || !_excludeOwnWindow()) return null;
+    var screenDc = 0;
+    var memDc = 0;
+    var bitmap = 0;
+    var bitsPtr = 0;
+    var infoPtr = 0;
+    try {
+      final getMetrics = _user32.lookupFunction<Int32 Function(Int32),
+          int Function(int)>('GetSystemMetrics');
+      final x = getMetrics(_smXVirtualScreen);
+      final y = getMetrics(_smYVirtualScreen);
+      final width = getMetrics(_smCxVirtualScreen);
+      final height = getMetrics(_smCyVirtualScreen);
+      if (width <= 0 || height <= 0) return null;
+      final getDc = _user32.lookupFunction<IntPtr Function(IntPtr),
+          int Function(int)>('GetDC');
+      final createDc = _gdi32.lookupFunction<IntPtr Function(IntPtr),
+          int Function(int)>('CreateCompatibleDC');
+      final createBitmap = _gdi32.lookupFunction<
+          IntPtr Function(IntPtr, Int32, Int32),
+          int Function(int, int, int)>('CreateCompatibleBitmap');
+      final selectObject = _gdi32.lookupFunction<
+          IntPtr Function(IntPtr, IntPtr),
+          int Function(int, int)>('SelectObject');
+      final bitBlt = _gdi32.lookupFunction<
+          Int32 Function(IntPtr, Int32, Int32, Int32, Int32, IntPtr,
+              Int32, Int32, Uint32),
+          int Function(int, int, int, int, int, int, int, int, int)>(
+          'BitBlt');
+      final getDiBits = _gdi32.lookupFunction<
+          Int32 Function(IntPtr, IntPtr, Uint32, Uint32,
+              Pointer<Uint8>, Pointer<Uint8>, Uint32),
+          int Function(int, int, int, int, Pointer<Uint8>,
+              Pointer<Uint8>, int)>('GetDIBits');
+      final globalAlloc = _kernel32.lookupFunction<
+          IntPtr Function(Uint32, IntPtr),
+          int Function(int, int)>('GlobalAlloc');
+
+      screenDc = getDc(0);
+      memDc = createDc(screenDc);
+      bitmap = createBitmap(screenDc, width, height);
+      if (screenDc == 0 || memDc == 0 || bitmap == 0) return null;
+      selectObject(memDc, bitmap);
+      if (bitBlt(memDc, 0, 0, width, height, screenDc, x, y,
+              _srccopy) ==
+          0) {
+        return null;
+      }
+      final byteCount = width * height * 4;
+      bitsPtr = globalAlloc(0, byteCount);
+      infoPtr = globalAlloc(0, 40);
+      if (bitsPtr == 0 || infoPtr == 0) return null;
+      final info = Pointer<Uint8>.fromAddress(infoPtr)
+          .asTypedList(40);
+      final header = ByteData.sublistView(info);
+      header.setUint32(0, 40, Endian.little);
+      header.setInt32(4, width, Endian.little);
+      header.setInt32(8, -height, Endian.little); // topo primeiro
+      header.setUint16(12, 1, Endian.little);
+      header.setUint16(14, 32, Endian.little);
+      header.setUint32(16, 0, Endian.little); // BI_RGB
+      final lines = getDiBits(memDc, bitmap, 0, height,
+          Pointer<Uint8>.fromAddress(bitsPtr),
+          Pointer<Uint8>.fromAddress(infoPtr), _dibRgbColors);
+      if (lines == 0) return null;
+      final bytes = Uint8List.fromList(
+          Pointer<Uint8>.fromAddress(bitsPtr).asTypedList(byteCount));
+      return _MrShot(bytes, width, height);
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        final globalFree = _kernel32.lookupFunction<
+            IntPtr Function(IntPtr), int Function(int)>('GlobalFree');
+        if (bitsPtr != 0) globalFree(bitsPtr);
+        if (infoPtr != 0) globalFree(infoPtr);
+        if (bitmap != 0) {
+          _gdi32.lookupFunction<Int32 Function(IntPtr),
+              int Function(int)>('DeleteObject')(bitmap);
+        }
+        if (memDc != 0) {
+          _gdi32.lookupFunction<Int32 Function(IntPtr),
+              int Function(int)>('DeleteDC')(memDc);
+        }
+        if (screenDc != 0) {
+          _user32.lookupFunction<Int32 Function(IntPtr, IntPtr),
+              int Function(int, int)>('ReleaseDC')(0, screenDc);
+        }
+      } catch (_) {}
     }
   }
 }
