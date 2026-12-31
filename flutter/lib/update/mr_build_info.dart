@@ -10,10 +10,10 @@ class MrBuildInfo {
   MrBuildInfo._();
 
   /// Build do APK Android.
-  static const int androidBuild = 49;
+  static const int androidBuild = 50;
 
   /// Build do programa Windows.
-  static const int windowsBuild = 28;
+  static const int windowsBuild = 29;
 
   /// Build da plataforma atual (Android ou Windows).
   static int get currentBuild =>
