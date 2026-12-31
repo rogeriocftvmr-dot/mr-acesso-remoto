@@ -28,7 +28,13 @@ MrQuadTransferHub get _hub => MrQuadTransferHub.instance;
 /// mini-barra.
 class MrQuadDragPayload {
   final int sourceIndex;
-  const MrQuadDragPayload(this.sourceIndex);
+
+  /// MR build 29 (PC): arrastar pasta/arquivo da tela local para
+  /// um quadrado remoto. Vazio = arrasto da alca de um quadrado
+  /// remoto (origem e o quadrado [sourceIndex]).
+  final List<String> localPaths;
+  const MrQuadDragPayload(this.sourceIndex,
+      {this.localPaths = const []});
 }
 
 Future<T?> _showSheet<T>(BuildContext context, Widget child) {
@@ -369,8 +375,9 @@ Future<void> showQuadSingleCopyFlow(BuildContext context, int cellIndex,
               'Depois toque com o esquerdo em outra tela para '
               'colar ali.'
           : 'Marque UMA pasta ou arquivo, so a que voce pegou. '
-              'Confirmar transfere direto para ${dest.label} '
-              '(pasta inicial dele), passando por este aparelho.',
+              'Confirmar transfere direto para ${dest.label}, '
+              'passando por este aparelho'
+              '${isDesktop ? " e caindo na pasta \"MR Acesso Remoto - Arquivos recebidos\" na Área de Trabalho dele" : ' (pasta inicial dele)'}.',
       aux: aux,
       mode: _BrowserMode.selectItems,
       singleItem: true,
@@ -459,12 +466,23 @@ Future<void> _sendToCellsAutomatic(
   final results = await _hub.sendClipboardToCells(
     readyCells,
     overwrite: overwrite,
+    // MR build 29 (PC): automatico/arrastar cai na pasta da Area
+    // de Trabalho do destino. Celular segue pasta inicial (49).
+    toDesktopFolder: isDesktop,
   );
   if (!context.mounted) return;
   final okCount = results.values.where((ok) => ok).length;
   if (okCount == readyCells.length) {
-    showToast('Chegou em ${readyCells.map((c) => c.label).join(', ')} '
-        '(pasta inicial).');
+    // Aviso ao terminar, dizendo onde esta.
+    showToast(
+      isDesktop
+          ? 'Transferência terminou. Está na Área de Trabalho de '
+              '${readyCells.map((c) => c.label).join(', ')}, na pasta '
+              '"MR Acesso Remoto - Arquivos recebidos".'
+          : 'Chegou em ${readyCells.map((c) => c.label).join(', ')} '
+              '(pasta inicial).',
+      timeout: const Duration(seconds: 6),
+    );
   } else {
     showToast('Chegou em $okCount de ${readyCells.length}. '
         'Veja o aviso dentro do quadrado que falhou.');
@@ -506,6 +524,81 @@ Future<void> showQuadPasteFlow(BuildContext context, int cellIndex) async {
     showToast(task?.error.value.isNotEmpty == true
         ? task!.error.value
         : 'Não colou. Veja o aviso dentro do quadrado.');
+  }
+}
+
+
+/// MR build 29 (PC): arrastar pasta/arquivo da tela LOCAL para um
+/// quadrado remoto. Selecionou/arrastou, soltou: transfere direto
+/// para a pasta da Area de Trabalho daquele cliente e avisa ao
+/// terminar. Sem folha de destino.
+Future<void> showQuadLocalPathsToCellFlow(
+    BuildContext context, List<String> paths, int cellIndex) async {
+  final cell = _hub.cells[cellIndex];
+  if (cell == null || paths.isEmpty) return;
+  if (!cell.connected()) {
+    showToast('Espere este quadrado conectar para enviar para ele.');
+    return;
+  }
+  final ok = await _hub.setClipboardFromLocalPaths(paths);
+  if (!ok) {
+    showToast('Não achei esse arquivo/pasta neste computador.');
+    return;
+  }
+  if (!context.mounted) return;
+  await _sendToCellsAutomatic(context,
+      sourceIndex: -1, cells: [cell]);
+}
+
+/// MR build 29 (PC): arrastar a alca de um quadrado remoto para a
+/// tela LOCAL. Marca arquivo/pasta no cliente, baixa e guarda na
+/// pasta da Area de Trabalho deste computador, avisando ao
+/// terminar. Nunca mostra a propria tela/quad (sem espelho
+/// infinito): a tela local e area/pastas deste PC.
+Future<void> showQuadCopyToLocalFlow(
+    BuildContext context, int sourceIndex, int localIndex) async {
+  final cell = _hub.cells[sourceIndex];
+  if (cell == null) return;
+  if (!cell.connected()) {
+    showToast('Espere este quadrado conectar para copiar dele.');
+    return;
+  }
+  final aux = _hub.auxFor(cell);
+  final selected = await _showSheet<List<Entry>>(
+    context,
+    _RemoteBrowserSheet(
+      title: 'Trazer de ${cell.label} para este computador',
+      subtitle: 'Marque arquivo ou pasta. Ao terminar, fica na '
+          'pasta "MR Acesso Remoto - Arquivos recebidos" na '
+          'Área de Trabalho deste computador.',
+      aux: aux,
+      mode: _BrowserMode.selectItems,
+      confirmLabel: 'Trazer para este computador',
+    ),
+  );
+  if (selected == null || selected.isEmpty || !context.mounted) return;
+  final copied = await _hub.copyFromCell(cell, aux, selected);
+  if (!context.mounted) return;
+  if (!copied) {
+    final task = _hub.tasks[sourceIndex];
+    showToast(task?.error.value.isNotEmpty == true
+        ? task!.error.value
+        : 'Não copiou. Veja o aviso dentro do quadrado.');
+    return;
+  }
+  final delivered = await _hub.deliverClipboardToLocalDesktop(localIndex);
+  if (!context.mounted) return;
+  if (delivered) {
+    showToast(
+      'Transferência terminou. Está na Área de Trabalho deste '
+      'computador, na pasta "MR Acesso Remoto - Arquivos recebidos".',
+      timeout: const Duration(seconds: 6),
+    );
+  } else {
+    final task = _hub.tasks[localIndex];
+    showToast(task?.error.value.isNotEmpty == true
+        ? task!.error.value
+        : 'Não guardou neste computador. Veja o aviso na tela local.');
   }
 }
 
@@ -592,9 +685,9 @@ class _SendToAllSheetState extends State<_SendToAllSheet> {
           _sheetTitle(
             'Enviar para os outros quadrados',
             '${widget.clip.summary} — de ${widget.clip.sourceLabel}, '
-            'passando por este aparelho. Vai para a pasta inicial de '
-            'cada cliente. Para outra pasta, use "Colar aqui" '
-            'naquele quadrado.',
+            'passando por este aparelho. '
+            '${isDesktop ? "Vai para a pasta \"MR Acesso Remoto - Arquivos recebidos\" na Área de Trabalho de cada cliente." : 'Vai para a pasta inicial de cada cliente.'} '
+            'Para outra pasta, use "Colar aqui" naquele quadrado.',
           ),
           for (final cell in widget.destinations)
             CheckboxListTile(
@@ -608,8 +701,12 @@ class _SendToAllSheetState extends State<_SendToAllSheet> {
               }),
               title: Text(cell.label,
                   style: const TextStyle(color: Colors.white)),
-              subtitle: const Text('Pasta inicial deste cliente',
-                  style: TextStyle(color: Colors.white54)),
+              subtitle: Text(
+                  isDesktop
+                      ? 'Área de Trabalho deste cliente, pasta '
+                          '"MR Acesso Remoto - Arquivos recebidos"'
+                      : 'Pasta inicial deste cliente',
+                  style: const TextStyle(color: Colors.white54)),
               controlAffinity: ListTileControlAffinity.leading,
               activeColor: MyTheme.accent,
               checkColor: Colors.black,
@@ -1184,7 +1281,7 @@ class MrQuadTransferOverlay extends StatelessWidget {
                         color: isError ? Colors.redAccent : Colors.white,
                         fontSize: 12,
                       ),
-                      maxLines: 3,
+                      maxLines: 4,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
