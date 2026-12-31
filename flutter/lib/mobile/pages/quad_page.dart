@@ -22,6 +22,7 @@ import '../../common/widgets/quad_transfer_sheet.dart';
 import '../mr_keepalive.dart';
 import '../widgets/quad_cell.dart';
 import '../widgets/mr_cursor_overlay.dart';
+import '../../update/mr_build_info.dart';
 import '../../update/mr_update.dart';
 
 /// Quad de 4 telas aberto de dentro de uma sessão.
@@ -433,6 +434,20 @@ class _QuadPageState extends State<QuadPage> {
                       width: 28,
                       height: 28,
                       fit: BoxFit.contain,
+                    ),
+                  ),
+                  // Build 50: numero da versao visivel no quad,
+                  // so rotulo na barra que ja rola; grade, mouse,
+                  // teclado e sessoes iguais a build 49 aprovada.
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Text(
+                      'Versão ${MrBuildInfo.currentBuild}',
+                      style: const TextStyle(
+                        color: MyTheme.hudCyan,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                   _barButton(Icons.more_vert, 'Mais opções', _showMoreSheet),
