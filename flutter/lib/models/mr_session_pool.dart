@@ -235,6 +235,17 @@ class MrWarmSession {
     // criava textura so do monitor 0 no desktop e a irma dos
     // monitores 2/3 nunca tinha onde pintar o quadro.
     ffi.start(peerId, connToken: connToken, display: displayIndex);
+    // Build 31 (so PC): quadrado pinta igual ao celular, imagem
+    // direta (rgba), sem textura. No Android o quad sobe
+    // rapidinho por esse caminho; no PC a irma caia no caminho
+    // de textura (plugin + registro no nucleo + tamanho exato)
+    // e a primeira imagem nunca pousava em varias sessoes ao
+    // mesmo tempo (builds 21-30: Conectando/Reconectando com as
+    // telas vivas tela por tela). O nucleo desliga a textura so
+    // desta sessao irma (src/flutter.rs, insert_session); aqui
+    // o pintor acompanha. Sessao principal nao muda: continua
+    // textura, enquadramento aprovado intacto.
+    if (_isDesktop) ffi.imageModel.setUseTextureRender(false);
     // Build 29 (so PC): textura criada no pre-aquecimento, sem
     // quadrado montado, pode ficar pendente para sempre no
     // plugin (callback nunca volta): a 28 so recriava falha
@@ -256,23 +267,10 @@ class MrWarmSession {
         // mandava uma vez e marcava como pedido: se o nucleo
         // descartava (antes da captura pronta), nunca mais
         // pedia e o quadrado ficava Reconectando para sempre.
+        // Build 31: sem textura nao ha o que garantir/recriar:
+        // repete so a assinatura da captura do monitor (igual
+        // ao celular) e o pedido de quadro completo.
         _requestDisplay(ffi);
-        try {
-          ffi.textureModel.mrEnsureTexture(displayIndex);
-          final displays = ffi.ffiModel.pi.displays;
-          if (displayIndex < displays.length) {
-            bind.sessionSetSize(
-              sessionId: ffi.sessionId,
-              display: displayIndex,
-              width: displays[displayIndex].width,
-              height: displays[displayIndex].height,
-            );
-          }
-          bind.sessionOnWaitingForImageDialogShow(
-              sessionId: ffi.sessionId);
-        } catch (e) {
-          debugPrint('MR pool: textura de novo falhou: $e');
-        }
         requestRefresh();
       });
     }
@@ -586,22 +584,8 @@ class MrWarmSession {
     // No celular nao ha textura e nada muda.
     final ffiAdotada = _ffi;
     if (_isDesktop && ffiAdotada != null && !_closed) {
-      try {
-        ffiAdotada.textureModel.mrEnsureTexture(displayIndex);
-        final displays = ffiAdotada.ffiModel.pi.displays;
-        if (displayIndex < displays.length) {
-          bind.sessionSetSize(
-            sessionId: ffiAdotada.sessionId,
-            display: displayIndex,
-            width: displays[displayIndex].width,
-            height: displays[displayIndex].height,
-          );
-        }
-        bind.sessionOnWaitingForImageDialogShow(
-            sessionId: ffiAdotada.sessionId);
-      } catch (e) {
-        debugPrint('MR pool: textura ao adotar falhou: $e');
-      }
+      // Build 31: adotar so assina a captura e pede quadro
+      // completo, igual ao celular. Textura fora do quadrado.
       _requestDisplay(ffiAdotada);
       requestRefresh();
     }
