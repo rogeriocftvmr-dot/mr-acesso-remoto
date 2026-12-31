@@ -25,6 +25,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 import '../../license/license_page.dart';
 import '../../license/mr_license.dart';
+import '../../update/mr_build_info.dart';
 import '../../update/mr_update.dart';
 import '../widgets/button.dart';
 
@@ -203,6 +204,27 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               color: MyTheme.hudCyan,
               fontSize: 20,
               fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(width: 12),
+          // Build 29: numero da versao instalada visivel na
+          // primeira tela, ao lado do nome. Vem de MrBuildInfo,
+          // a mesma fonte que o atualizador compara: nunca
+          // escrito a mao, nunca mente na build seguinte.
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: MyTheme.hudCyan.withOpacity(0.15),
+              border: Border.all(color: MyTheme.hudBorderCyan),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Text(
+              'Versão ${MrBuildInfo.currentBuild}',
+              style: const TextStyle(
+                color: MyTheme.hudCyan,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ),
           const SizedBox(width: 12),
