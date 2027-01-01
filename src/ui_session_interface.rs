@@ -540,11 +540,12 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn alternative_codecs(&self) -> (bool, bool, bool, bool) {
-        let luid = self.lc.read().unwrap().adapter_luid;
+        let mr_sibling = self.lc.read().unwrap().mr_sibling;
+        let luid = if mr_sibling { None } else { self.lc.read().unwrap().adapter_luid };
         let mark_unsupported = self.lc.read().unwrap().mark_unsupported.clone();
         let decoder = scrap::codec::Decoder::supported_decodings(
             None,
-            use_texture_render(),
+            use_texture_render() && !mr_sibling,
             luid,
             &mark_unsupported,
         );
@@ -872,7 +873,7 @@ impl<T: InvokeUiSession> Session<T> {
         msg_out.set_misc(misc);
         self.send(Data::Message(msg_out));
 
-        if !use_texture_render() {
+        if !use_texture_render() || self.lc.read().unwrap().mr_sibling {
             self.capture_displays(vec![], vec![], vec![display]);
         }
     }
