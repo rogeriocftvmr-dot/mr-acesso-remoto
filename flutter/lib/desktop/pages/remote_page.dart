@@ -1401,9 +1401,14 @@ class _ImagePaintState extends State<ImagePaint> {
                 ? _BuildPaintTextureRender(
                     c,
                     s,
+                    // Build 33 (nitidez, sem tremor): posição
+                    // fracionária no Windows fazia a imagem
+                    // tremer/embaçar a cada quadro (print dele
+                    // 01/01, PC acessando o notebook). Encaixa em
+                    // pixel físico inteiro, igual ao Linux.
                     Offset(
-                      isLinux ? c.x.toInt().toDouble() : c.x,
-                      isLinux ? c.y.toInt().toDouble() : c.y,
+                      (c.x * dpr).round() / dpr,
+                      (c.y * dpr).round() / dpr,
                     ),
                     c.size,
                     isViewOriginal())
@@ -1495,8 +1500,9 @@ class _ImagePaintState extends State<ImagePaint> {
       size: Size(c.size.width, c.size.height),
       painter: ImagePainter(
           image: m.image,
-          x: c.x / sizeScale,
-          y: c.y / sizeScale,
+          // Build 33: inteiro, sem salto de 1px entre quadros.
+          x: (c.x / sizeScale).roundToDouble(),
+          y: (c.y / sizeScale).roundToDouble(),
           scale: sizeScale),
     );
   }
@@ -1519,15 +1525,21 @@ class _ImagePaintState extends State<ImagePaint> {
         // both "textureId.value != -1" and "true" seems ok
         final sizeScale = isPeerLinux ? s / displays[i].scale : s;
         children.add(Positioned(
-          left: (displays[i].x - rect.left) * s + offset.dx,
-          top: (displays[i].y - rect.top) * s + offset.dy,
-          width: displays[i].width * sizeScale,
-          height: displays[i].height * sizeScale,
+          // Build 33: encaixe em pixel inteiro (sem tremor).
+          left: ((displays[i].x - rect.left) * s + offset.dx)
+              .roundToDouble(),
+          top: ((displays[i].y - rect.top) * s + offset.dy)
+              .roundToDouble(),
+          width: (displays[i].width * sizeScale).roundToDouble(),
+          height: (displays[i].height * sizeScale).roundToDouble(),
           child: _trackCursorDisplay(
             Obx(() => Texture(
                   textureId: textureId.value,
-                  filterQuality:
-                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
+                  // Build 33: low borrava e cintilava ao reduzir;
+                  // medium (mipmap) é nítido e estável.
+                  filterQuality: isViewOriginal
+                      ? FilterQuality.none
+                      : FilterQuality.medium,
                 )),
             displays[i],
           ),
