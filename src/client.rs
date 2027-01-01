@@ -3615,6 +3615,19 @@ impl LoginConfigHandler {
     }
 
     pub fn get_supported_decoding(&self) -> SupportedDecoding {
+        // Build 33: irmã do quad negocia igual ao celular (sem
+        // textura/VRAM). Antes lia o global do PC: o host mandava
+        // quadro pelo caminho de textura e a irmã, em imagem
+        // direta, descartava — Conectando eterno no quad do PC
+        // com as telas vivas tela por tela e no celular.
+        if self.mr_sibling {
+            return Decoder::supported_decodings(
+                Some(&self.id),
+                false,
+                None,
+                &self.mark_unsupported,
+            );
+        }
         Decoder::supported_decodings(
             Some(&self.id),
             use_texture_render(),
@@ -4100,12 +4113,22 @@ impl LoginConfigHandler {
     }
 
     pub fn update_supported_decodings(&self) -> Message {
-        let decoding = scrap::codec::Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            self.adapter_luid,
-            &self.mark_unsupported,
-        );
+        // Build 33: idem get_supported_decoding (irmã sem textura).
+        let decoding = if self.mr_sibling {
+            scrap::codec::Decoder::supported_decodings(
+                Some(&self.id),
+                false,
+                None,
+                &self.mark_unsupported,
+            )
+        } else {
+            scrap::codec::Decoder::supported_decodings(
+                Some(&self.id),
+                use_texture_render(),
+                self.adapter_luid,
+                &self.mark_unsupported,
+            )
+        };
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             supported_decoding: hbb_common::protobuf::MessageField::some(decoding),
