@@ -104,7 +104,9 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
   // quad). Qualquer quadrado livre dos 8 vira local, mais de um
   // ao mesmo tempo; escolher tela remota ou fechar devolve o
   // quadrado ao vazio/remoto.
-  final Set<int> _localSlots = {};
+  // Build 33: quadrado -> tela física local escolhida (0=Tela 1).
+  // Cada quadrado uma tela; outro quadrado escolhe outra.
+  final Map<int, int> _localSlots = {};
 
   /// Fecha o quad de verdade, sempre, da barra de cima.
   void _closeQuad() {
@@ -453,10 +455,11 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
 
   Widget _buildSlot(int index) {
     final spec = _model.slots[index];
-    if (spec == null && _localSlots.contains(index)) {
+    if (spec == null && _localSlots.containsKey(index)) {
       return QuadLocalCellDesktop(
-        key: ValueKey('quad-local-$index'),
+        key: ValueKey('quad-local-$index-${_localSlots[index]}'),
         index: index,
+        localDisplayIndex: _localSlots[index] ?? 0,
         model: _model,
         onClose: () {
           setState(() => _localSlots.remove(index));
@@ -533,13 +536,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                 ),
                 icon: const Icon(Icons.folder_open, size: 18),
                 label: const Text('Abrir tela local'),
-                onPressed: () => setState(() {
-                  _localSlots.add(index);
-                  _model.selectedIndex.value = index;
-                  if (_model.focusedIndex.value == index) {
-                    _model.focusedIndex.value = null;
-                  }
-                }),
+                onPressed: () => _openLocalChooser(index),
               ),
               const SizedBox(height: 4),
               Text(
@@ -576,6 +573,52 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
       on: on,
     );
     return jaLigada;
+  }
+
+  /// Build 33: apertar "Abrir tela local" mostra as telas
+  /// físicas deste PC (Tela 1, 2, 3...); ele escolhe qual entra
+  /// neste quadrado. Uma tela só abre direto.
+  Future<void> _openLocalChooser(int index) async {
+    final telas = mrLocalDisplays();
+    int? escolhida;
+    if (telas.length == 1) {
+      escolhida = telas.first.index;
+    } else {
+      escolhida = await showModalBottomSheet<int>(
+        context: context,
+        backgroundColor: const Color(0xFF1A1A1A),
+        isDismissible: true,
+        enableDrag: true,
+        showDragHandle: true,
+        builder: (context) => SafeArea(
+          child: ListView(shrinkWrap: true, children: [
+            const ListTile(
+              title: Text('Qual tela deste computador?',
+                  style: TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.bold)),
+              subtitle: Text(
+                  'Cada quadrado mostra uma tela. Outro quadrado pode abrir outra.',
+                  style: TextStyle(color: Colors.grey)),
+            ),
+            for (final tela in telas)
+              ListTile(
+                leading: const Icon(Icons.monitor, color: Colors.white70),
+                title: Text(tela.label,
+                    style: const TextStyle(color: Colors.white)),
+                onTap: () => Navigator.of(context).pop(tela.index),
+              ),
+          ]),
+        ),
+      );
+    }
+    if (escolhida == null || !mounted) return;
+    setState(() {
+      _localSlots[index] = escolhida!;
+      _model.selectedIndex.value = index;
+      if (_model.focusedIndex.value == index) {
+        _model.focusedIndex.value = null;
+      }
+    });
   }
 
   /// Folha "Escolher tela": monitores físicos e telas virtuais do
@@ -695,23 +738,26 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                       color: Colors.white, fontWeight: FontWeight.bold),
                 ),
               ),
-              ListTile(
-                leading:
-                    const Icon(Icons.folder_open, color: Colors.white70),
-                title: const Text(
-                  'Tela local deste computador',
-                  style: TextStyle(color: Colors.white),
+              // Build 33: uma linha por tela física deste PC.
+              for (final tela in mrLocalDisplays())
+                ListTile(
+                  leading:
+                      const Icon(Icons.folder_open, color: Colors.white70),
+                  title: Text(
+                    'Este computador · ${tela.label}',
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  subtitle: const Text(
+                    'Área de Trabalho real desta tela, neste quadrado',
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                  // peerId vazio = tela local; displayIndex = tela.
+                  onTap: () => Navigator.of(context).pop(QuadSlotSpec(
+                    peerId: '',
+                    peerName: 'Este computador',
+                    displayIndex: tela.index,
+                  )),
                 ),
-                subtitle: const Text(
-                  'Área de Trabalho e pastas daqui, neste quadrado',
-                  style: TextStyle(color: Colors.grey),
-                ),
-                // peerId vazio = tela local (tratado ao voltar).
-                onTap: () => Navigator.of(context).pop(const QuadSlotSpec(
-                  peerId: '',
-                  peerName: 'Este computador',
-                )),
-              ),
               if (_registered.isNotEmpty)
                 const ListTile(
                   title: Text(
@@ -753,7 +799,7 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
         // Tela local em qualquer quadrado livre dos 8.
         _model.setSlot(index, null);
         setState(() {
-          _localSlots.add(index);
+          _localSlots[index] = chosen.displayIndex;
           _model.selectedIndex.value = index;
         });
         return;
