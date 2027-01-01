@@ -88,6 +88,25 @@ class RemotePage extends StatefulWidget {
   // so para ela (mouse em cima/clicou = escreve ali).
   static final Map<SessionID, _RemotePageState> _mrStates = {};
 
+  // Build 35: grab de teclado/mouse NUNCA fora da janela do MR.
+  // O grab nativo e global (rdev): segurado com a janela sem
+  // foco, ele cortava o teclado nas outras abas/programas e so
+  // voltava fechando o MR (relato dele 01/01/2027 09:28).
+  // Regra: so pega com janela MR em foco + sessao focada;
+  // perdeu foco/minimizou/trocou de aba/saiu da imagem, solta
+  // na hora. Nunca hook global permanente.
+  static void mrReleaseAllInput() {
+    for (final s in _mrStates.values) {
+      if (!s.mounted) continue;
+      s._ffi.inputModel.enterOrLeave(false);
+      if (s._rawKeyFocusNode.hasFocus) s._rawKeyFocusNode.unfocus();
+      if (s._ffi.inputModel.relativeMouseMode.value) {
+        s._ffi.inputModel.onWindowBlur();
+      }
+    }
+    if (!isWeb) bind.hostStopSystemKeyPropagate(stopped: true);
+  }
+
   static void mrFocusSession(SessionID sessionId) {
     final target = _mrStates[sessionId];
     if (target == null || !target.mounted) return;
@@ -96,6 +115,8 @@ class RemotePage extends StatefulWidget {
         entry.value._ffi.inputModel.enterOrLeave(false);
       }
     }
+    // Build 35: janela sem foco nao pega teclado de ninguem.
+    if (target._isWindowBlur) return;
     target._rawKeyFocusNode.requestFocus();
     target._ffi.inputModel.enterOrLeave(true);
   }
@@ -117,6 +138,13 @@ class RemotePage extends StatefulWidget {
       }
     }
     if (main == null) return;
+    // Build 35: fechar o quad so devolve o teclado a principal
+    // se a janela do MR estiver em foco; senao solta tudo e o
+    // teclado/mouse ficam livres nos outros programas.
+    if (main._isWindowBlur) {
+      mrReleaseAllInput();
+      return;
+    }
     main._rawKeyFocusNode.requestFocus();
     main._ffi.inputModel.enterOrLeave(true);
   }
@@ -209,6 +237,10 @@ class _RemotePageState extends State<RemotePage>
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
+    }
+    if (isMacOS || isWindows) {
+      // Build 35: Windows tambem observa ciclo de vida e troca
+      // de aba para SOLTAR o grab fora da sessao focada.
       WidgetsBinding.instance.addObserver(this);
       _tabStateSubscription =
           widget.tabController?.state.listen(_onMacOSTabStateChanged);
@@ -431,6 +463,12 @@ class _RemotePageState extends State<RemotePage>
   }
 
   void _onMacOSTabStateChanged(DesktopTabState _) {
+    if (isWindows && !_isSelectedTab) {
+      // Build 35: trocou de aba dentro do MR, solta o grab.
+      _ffi.inputModel.enterOrLeave(false);
+      if (_rawKeyFocusNode.hasFocus) _rawKeyFocusNode.unfocus();
+      return;
+    }
     if (!_isSelectedTab) {
       _macOSFullScreenFocusRecovery.cancel();
       _syncMacOSKeyboardGrab();
@@ -592,6 +630,15 @@ class _RemotePageState extends State<RemotePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
+    if (isWindows) {
+      // Build 35: app fora de foco/minimizado = teclado e
+      // mouse livres fora do MR, sem excecao.
+      if (state != AppLifecycleState.resumed) {
+        _isWindowBlur = true;
+        RemotePage.mrReleaseAllInput();
+      }
+      return;
+    }
     if (!isMacOS || _macOSLifecycleState == state) return;
     _macOSLifecycleState = state;
     if (state == AppLifecycleState.resumed) {
@@ -628,9 +675,12 @@ class _RemotePageState extends State<RemotePage>
       _macOSLocalFocusLost = true;
     }
     if (isWindows) {
-      // unfocus the primary-focus when the whole window is lost focus,
-      // and let OS to handle events instead.
+      // Build 35: perder o foco da janela solta o grab global
+      // NA HORA, em todas as sessoes/quadrados. Antes so
+      // desfocava e o hook seguia cortando o teclado nas
+      // outras abas/programas ate fechar o MR.
       _rawKeyFocusNode.unfocus();
+      RemotePage.mrReleaseAllInput();
     }
     stateGlobal.isFocused.value = false;
     _syncMacOSKeyboardGrab();
@@ -646,6 +696,11 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowFocus() {
     super.onWindowFocus();
+    // Build 35: voltar o foco limpa o blur de TODAS as paginas
+    // (embutidas inclusive), mas ninguem pega o grab so por
+    // isso: quem pega e o quadrado/sessao sob o mouse ou
+    // clicado, com a janela em foco.
+    if (isWindows || isMacOS) _isWindowBlur = false;
     // Build 27: com o quad aberto, quem manda no teclado e o
     // quadrado sob o mouse. A sessao principal (por baixo) e os
     // outros quadrados nao pedem foco ao voltar para a janela:
@@ -759,6 +814,13 @@ class _RemotePageState extends State<RemotePage>
   void onWindowMinimize() {
     super.onWindowMinimize();
     WakelockManager.disable(_uniqueKey);
+    if (isWindows) {
+      // Build 35: minimizou, solta teclado e mouse na hora.
+      _isWindowBlur = true;
+      _cursorOverImage.value = false;
+      stateGlobal.isFocused.value = false;
+      RemotePage.mrReleaseAllInput();
+    }
     if (isMacOS) {
       _macOSFullScreenFocusRecovery.cancel();
       _isWindowBlur = true;
@@ -804,9 +866,14 @@ class _RemotePageState extends State<RemotePage>
       if (closeSession) {
         _releaseMacOSRemoteInput();
       }
+    }
+    if (isMacOS || isWindows) {
       _tabStateSubscription?.cancel();
       WidgetsBinding.instance.removeObserver(this);
     }
+    // Build 35: desmontar (inclusive quadrado adotado do pool,
+    // closeSession=false) sempre solta o grab desta sessao.
+    if (isWindows) _ffi.inputModel.enterOrLeave(false);
     super.dispose();
     debugPrint("REMOTE PAGE dispose session $sessionId ${widget.id}");
 
@@ -904,14 +971,20 @@ class _RemotePageState extends State<RemotePage>
               color: kColorCanvas,
               child: RawKeyFocusScope(
                   // Build 27: embutido nao rouba foco ao montar.
-                  autofocus: !widget.embedded,
+                  // Build 35: montar em aba/janela sem foco nao
+                  // pega o teclado de ninguem.
+                  autofocus: !widget.embedded &&
+                      (!isWindows ||
+                          (!_isWindowBlur && _windowsCanFocusRemoteInput)),
                   focusNode: _rawKeyFocusNode,
                   onFocusChange: (bool imageFocused) {
                     debugPrint(
                         "onFocusChange(window active:${!_isWindowBlur}) $imageFocused");
                     // See [onWindowBlur].
                     if (isWindows) {
-                      if (_isWindowBlur) {
+                      // Build 35: grab so com janela em foco, aba
+                      // selecionada e sem dialogo bloqueando.
+                      if (_isWindowBlur || !_windowsCanFocusRemoteInput) {
                         imageFocused = false;
                         Future.delayed(Duration.zero, () {
                           _rawKeyFocusNode.unfocus();
@@ -1086,11 +1159,16 @@ class _RemotePageState extends State<RemotePage>
       }
     }
 
-    // See [onWindowBlur].
+    // Build 35: saiu da imagem, solta o grab tambem no
+    // Windows. Antes o Windows nao soltava aqui: mouse na
+    // outra aba/programa e o hook global seguia engolindo o
+    // teclado. Voltar o mouse para a imagem (janela em foco)
+    // pega de novo pelo enterView.
     if (isMacOS) {
       _syncMacOSKeyboardGrab();
-    } else if (!isWindows) {
+    } else {
       _ffi.inputModel.enterOrLeave(false);
+      if (!isWeb) bind.hostStopSystemKeyPropagate(stopped: true);
     }
   }
 
@@ -1120,9 +1198,14 @@ class _RemotePageState extends State<RemotePage>
         // handle this inconsistent status by setting `_isWindowBlur` to false. So we can
         // ensure the grab-key thread is running when our users are clicking the remote canvas.
         if ((isWindows || isMacOS) && _isWindowBlur) {
+          // Build 35: clique na imagem e prova de janela ativa;
+          // limpa o blur de todas as paginas, sem pegar grab
+          // de aba inativa/dialogo (gate abaixo).
           debugPrint(
               "Unexpected status: onPointerDown is triggered while the remote window is in blur status");
-          _isWindowBlur = false;
+          for (final s in RemotePage._mrStates.values) {
+            s._isWindowBlur = false;
+          }
         }
         if (isMacOS) {
           // Regions without matching enter/exit callbacks cannot safely own
@@ -1136,7 +1219,8 @@ class _RemotePageState extends State<RemotePage>
           stateGlobal.getInputSource(force: true);
           _syncMacOSKeyboardGrab(
               reassert: !isInputSourceFlutter, allowInactiveLifecycle: true);
-        } else if (!_rawKeyFocusNode.hasFocus) {
+        } else if (!_rawKeyFocusNode.hasFocus &&
+            (!isWindows || _windowsCanFocusRemoteInput)) {
           _rawKeyFocusNode.requestFocus();
         }
       },
@@ -1149,7 +1233,10 @@ class _RemotePageState extends State<RemotePage>
     var paints = <Widget>[
       MouseRegion(
         onEnter: (evt) {
-          if (!isWeb) bind.hostStopSystemKeyPropagate(stopped: false);
+          // Build 35: so com a janela do MR em foco.
+          if (!isWeb && !_isWindowBlur) {
+            bind.hostStopSystemKeyPropagate(stopped: false);
+          }
         },
         onExit: (evt) {
           if (!isWeb) bind.hostStopSystemKeyPropagate(stopped: true);
