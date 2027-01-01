@@ -108,7 +108,7 @@ class DvrClientRegistry {
   /// Até 16 clientes cadastrados (grade 4x4 no PC). O mesmo cadastro
   /// alimenta o celular, onde o teto de quadros vivos continua 4
   /// (maxLiveCellsMobile em dvr_model.dart).
-  static const int maxClients = 16;
+  static const int maxClients = 200;
 
   /// Normaliza o ID: só dígitos e SEM zeros à esquerda.
   ///
