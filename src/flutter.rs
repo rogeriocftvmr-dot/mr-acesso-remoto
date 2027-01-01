@@ -257,6 +257,9 @@ pub struct FlutterHandler {
     display_rgbas: Arc<RwLock<HashMap<usize, RgbaData>>>,
     peer_info: Arc<RwLock<PeerInfo>>,
     use_texture_render: Arc<AtomicBool>,
+    // Build 33: irmã do quad = imagem direta (sem textura),
+    // travado contra a opção global.
+    mr_direct_image: Arc<AtomicBool>,
 }
 
 impl Default for FlutterHandler {
@@ -268,6 +271,7 @@ impl Default for FlutterHandler {
             use_texture_render: Arc::new(
                 AtomicBool::new(crate::ui_interface::use_texture_render()),
             ),
+            mr_direct_image: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -664,6 +668,16 @@ impl FlutterHandler {
     }
 
     pub fn update_use_texture_render(&self) {
+        // Build 33: a opção global de textura NÃO religa a irmã
+        // do quad (main_set_local_option passa por TODAS as
+        // sessões). Irmã é imagem direta igual ao celular; com
+        // textura religada o quadrado volta a Conectando eterno.
+        // Quem é irmã se sabe pelo handler: display_rgbas só é
+        // limpo e a flag só sobe fora do modo direto marcado.
+        if self.mr_direct_image.load(Ordering::Relaxed) {
+            self.use_texture_render.store(false, Ordering::Relaxed);
+            return;
+        }
         self.use_texture_render
             .store(crate::ui_interface::use_texture_render(), Ordering::Relaxed);
         self.display_rgbas.write().unwrap().clear();
@@ -1268,7 +1282,9 @@ impl FlutterHandler {
         rgba: &mut scrap::ImageRgb,
     ) {
         for (_, session) in self.session_handlers.read().unwrap().iter() {
-            if use_texture_render || session.displays.len() > 1 {
+            // Build 33: irmã direta nunca recebe evento de
+            // textura (displays.len()>1 roubava o quadro dela).
+            if use_texture_render {
                 if session.renderer.on_rgba(display, rgba) {
                     if let Some(stream) = &session.event_stream {
                         stream.add(EventToUI::Texture(display, false));
@@ -2334,6 +2350,10 @@ pub mod sessions {
         // textura como sempre.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if mr_sibling {
+            session
+                .ui_handler
+                .mr_direct_image
+                .store(true, Ordering::Relaxed);
             session
                 .ui_handler
                 .use_texture_render
