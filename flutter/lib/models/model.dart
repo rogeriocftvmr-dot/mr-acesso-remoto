@@ -742,7 +742,7 @@ class FfiModel with ChangeNotifier {
 
   _handleUseTextureRender(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
-    parent.target?.imageModel.setUseTextureRender(evt['v'] == 'Y');
+    if (parent.target?.imageModel.mrNoTexture != true) { parent.target?.imageModel.setUseTextureRender(evt['v'] == 'Y'); }
     waitForFirstImage.value = true;
     isRefreshing = true;
     showConnectedWaitingForImage(parent.target!.dialogManager, sessionId,
@@ -1978,6 +1978,7 @@ class ImageModel with ChangeNotifier {
   late final SessionID sessionId;
 
   bool _useTextureRender = false;
+  bool mrNoTexture = false;
 
   WeakReference<FFI> parent;
 
@@ -2246,14 +2247,14 @@ class ImageModel with ChangeNotifier {
 
   updateUserTextureRender() {
     final preValue = _useTextureRender;
-    _useTextureRender = isDesktop && bind.mainGetUseTextureRender();
+    _useTextureRender = !mrNoTexture && isDesktop && bind.mainGetUseTextureRender();
     if (preValue != _useTextureRender) {
       notifyListeners();
     }
   }
 
   setUseTextureRender(bool value) {
-    _useTextureRender = value;
+    _useTextureRender = mrNoTexture ? false : value;
     notifyListeners();
   }
 
