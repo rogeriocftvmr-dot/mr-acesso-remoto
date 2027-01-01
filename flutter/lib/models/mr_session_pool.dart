@@ -234,6 +234,10 @@ class MrWarmSession {
     // Build 24: nasce ja no monitor dela. Sem display, o start
     // criava textura so do monitor 0 no desktop e a irma dos
     // monitores 2/3 nunca tinha onde pintar o quadro.
+    // Build 33: marca ANTES do start — o start relê a opção
+    // global de textura (updateUserTextureRender) e religava o
+    // pintor de textura da irmã, que nunca pousa no PC.
+    if (_isDesktop) ffi.imageModel.mrNoTexture = true;
     ffi.start(peerId, connToken: connToken, display: displayIndex);
     // Build 31 (so PC): quadrado pinta igual ao celular, imagem
     // direta (rgba), sem textura. No Android o quad sobe
