@@ -145,13 +145,36 @@
 			</Component>
 		</DirectoryRef>-->
 
-		<ComponentGroup Id="Components" Directory="INSTALLFOLDER_INNER">
+		<StandardDirectory Id="DesktopFolder">
+		<Component Id="App.RemoveLegacyDesktopShortcut" Guid="7C4E2A91-3B6D-4E58-9A21-5D8F0C6B4E37">
+			<RemoveFile Id="RemoveLegacyDesktopShortcut" Name="RustDesk.lnk" On="install" />
+			<RemoveFile Id="RemoveLegacyDesktopTrayShortcut" Name="RustDesk Tray.lnk" On="install" />
+			<RegistryValue Root="HKCU" Key="Software\$(var.Product)" Name="App.RemoveLegacyDesktopShortcut" Type="string" Value="1" KeyPath="yes" />
+		</Component>
+	</StandardDirectory>
+	<DirectoryRef Id="App.StartMenu">
+		<Component Id="App.RemoveLegacyStartMenuShortcut" Guid="2F9B6D44-8E17-4A03-B5C9-61D7E3A90F28">
+			<RemoveFile Id="RemoveLegacyStartMenuShortcut" Name="RustDesk.lnk" On="install" />
+			<RemoveFile Id="RemoveLegacyStartMenuUninstallShortcut" Name="Uninstall RustDesk.lnk" On="install" />
+			<RegistryValue Root="HKCU" Key="Software\$(var.Product)" Name="App.RemoveLegacyStartMenuShortcut" Type="string" Value="1" KeyPath="yes" />
+		</Component>
+	</DirectoryRef>
+	<StandardDirectory Id="StartupFolder">
+		<Component Id="App.RemoveLegacyStartupShortcut" Guid="94A1C8E5-5D20-47F6-A3B8-0E6C9D2F51B4">
+			<RemoveFile Id="RemoveLegacyStartupShortcut" Name="RustDesk Tray.lnk" On="install" />
+			<RegistryValue Root="HKCU" Key="Software\$(var.Product)" Name="App.RemoveLegacyStartupShortcut" Type="string" Value="1" KeyPath="yes" />
+		</Component>
+	</StandardDirectory>
+	<ComponentGroup Id="Components" Directory="INSTALLFOLDER_INNER">
 			<ComponentRef Id="App.exe" />
 			<ComponentRef Id="App.Desktop.Shortcut" />
 			<!--<ComponentRef Id="App.UninstallShortcut" />-->
 			<ComponentRef Id="App.StartMenu.Shortcut" />
 			<ComponentRef Id="App.StartMenu.ShortcutUninstall" />
 			<ComponentRef Id="App.StartupFolder.ShortcutTray" />
+		<ComponentRef Id="App.RemoveLegacyDesktopShortcut" />
+		<ComponentRef Id="App.RemoveLegacyStartMenuShortcut" />
+		<ComponentRef Id="App.RemoveLegacyStartupShortcut" />
 
 			<!--$AutoComonentStart$-->
 			<!--$AutoComponentEnd$-->
