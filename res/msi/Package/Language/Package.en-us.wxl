@@ -7,25 +7,25 @@ This file contains the declaration of all the localizable strings.
   <String Id="ProductLanguage" Value="1033" />
   <!-- General strings -->
   <String Id="DowngradeError" Value="A newer version of [ProductName] is already installed." />
-  <String Id="AR_Comment" Value="RustDesk" />
-  <String Id="F_App" Value="RustDesk" />
-  <String Id="F_App_Desc" Value="RustDesk - Main programs installations." />
-  <String Id="SC_Uninstall" Value="Uninstall RustDesk" />
-  <String Id="SC_Uninstall_Desc" Value="Removes RustDesk or parts of it from the computer" />
+  <String Id="AR_Comment" Value="MR Acesso Remoto" />
+  <String Id="F_App" Value="MR Acesso Remoto" />
+  <String Id="F_App_Desc" Value="MR Acesso Remoto - programa principal" />
+  <String Id="SC_Uninstall" Value="Desinstalar MR Acesso Remoto" />
+  <String Id="SC_Uninstall_Desc" Value="Remove o MR Acesso Remoto deste computador" />
   <!-- Client related strings -->
   <String Id="F_Client" Value="Client" />
   <String Id="F_Client_Desc" Value="The user interface. Plays media files." />
   <String Id="F_LAVFilters" Value="LAV Filters" />
   <String Id="F_LAVFilters_Desc" Value="Recommended directshow filters for best audio and video playback experience." />
-  <String Id="SC_Client" Value="RustDesk" />
-  <String Id="SC_Client_Desc" Value="Start RustDesk." />
-  <String Id="SC_Client_Tray" Value="RustDesk Tray" />
-  <String Id="SC_Client_Tray_Desc" Value="Start RustDesk tray." />
+  <String Id="SC_Client" Value="MR Acesso Remoto" />
+  <String Id="SC_Client_Desc" Value="Abrir o MR Acesso Remoto" />
+  <String Id="SC_Client_Tray" Value="MR Acesso Remoto Tray" />
+  <String Id="SC_Client_Tray_Desc" Value="MR Acesso Remoto em segundo plano" />
   <!-- Server related strings -->
   <String Id="F_Server" Value="Server" />
-  <String Id="F_Server_Desc" Value="The server part of RustDesk. Provides the MediaLibrary and other services." />
-  <String Id="Service_DisplayName" Value="RustDesk Service" />
-  <String Id="Service_Description" Value="This service runs the RustDesk Server." />
+  <String Id="F_Server_Desc" Value="Serviço do MR Acesso Remoto" />
+  <String Id="Service_DisplayName" Value="MR Acesso Remoto Service" />
+  <String Id="Service_Description" Value="Serviço do MR Acesso Remoto" />
   <!-- Launch Conditions -->
   <String Id="LC_OS" Value="[ProductName] requires minimum Windows 7 / 2008 R2 as operating system." />
   <String Id="LC_ADMIN" Value="You need to be an administrator to install [ProductName]." />
@@ -34,7 +34,7 @@ This file contains the declaration of all the localizable strings.
   <String Id="AnotherAppDialogDescription" Value="The application is installed by self-installation method, please uninstall it first." />
   <String Id="MyInstallDirDlgDesktopShortcuts" Value="Create desktop icon" />
   <String Id="MyInstallDirDlgStartMenuShortcuts" Value="Create start menu shortcuts" />
-  <String Id="MyInstallDirDlgPrinter" Value="Install RustDesk Printer" />
+  <String Id="MyInstallDirDlgPrinter" Value="Install MR Acesso Remoto Printer" />
   <!-- Build 8: titulo da janela do instalador sem " Setup" -->
   <String Id="AdvancedWelcomeEulaDlg_Title" Value="[ProductName]" />
   <String Id="BrowseDlg_Title" Value="[ProductName]" />
@@ -64,5 +64,6 @@ This file contains the declaration of all the localizable strings.
   <String Id="WaitForCostingDlg_Title" Value="[ProductName]" />
   <String Id="WelcomeDlg_Title" Value="[ProductName]" />
   <String Id="WelcomeEulaDlg_Title" Value="[ProductName]" />
+
 
 </WixLocalization>
