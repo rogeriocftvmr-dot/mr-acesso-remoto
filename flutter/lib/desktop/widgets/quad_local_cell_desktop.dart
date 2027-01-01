@@ -1,5 +1,5 @@
 // Caminho no repositório: flutter/lib/desktop/widgets/quad_local_cell_desktop.dart
-// Quad 2x2 do PC — MR Acesso Remoto (build 31).
+// Quad 2x2 do PC — MR Acesso Remoto (build 33).
 // NADA com o nome do aplicativo original aparece em nenhum texto
 // visível deste arquivo.
 //
@@ -32,9 +32,33 @@ import '../../models/quad_model.dart';
 import '../../models/quad_transfer.dart';
 import '../../common/widgets/quad_transfer_sheet.dart';
 
+/// Build 33: uma tela física DESTE computador (monitor local).
+/// O PC dele tem 3 telas: cada quadrado local mostra UMA tela
+/// escolhida (Tela 1, 2 ou 3), cheia e nítida — nunca as 3
+/// compostas pequeninas como print (foto dele 01/01 09:11).
+class MrLocalDisplay {
+  final int index;
+  final int x;
+  final int y;
+  final int width;
+  final int height;
+  final bool primary;
+  const MrLocalDisplay(
+      this.index, this.x, this.y, this.width, this.height, this.primary);
+  String get label =>
+      'Tela ${index + 1}${primary ? ' (principal)' : ''} · ${width}x$height';
+}
+
+/// Telas físicas deste computador, na ordem do Windows com a
+/// principal primeiro na numeração dele (Tela 1 = principal).
+List<MrLocalDisplay> mrLocalDisplays() => _MrDesktopCapture.displays();
+
 class QuadLocalCellDesktop extends StatefulWidget {
   final int index;
   final QuadModel model;
+
+  /// Build 33: qual tela física deste PC entra neste quadrado.
+  final int localDisplayIndex;
 
   /// Fecha a tela local e volta ao quadrado vazio.
   final VoidCallback onClose;
@@ -48,6 +72,7 @@ class QuadLocalCellDesktop extends StatefulWidget {
     required this.model,
     required this.onClose,
     required this.onChange,
+    this.localDisplayIndex = 0,
   }) : super(key: key);
 
   @override
@@ -104,7 +129,7 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
     if (_capturing || !mounted) return;
     _capturing = true;
     try {
-      final shot = _desktopCapture.capture();
+      final shot = _desktopCapture.capture(widget.localDisplayIndex);
       if (shot == null) {
         if (mounted && _captureError.isEmpty) {
           setState(() => _captureError =
@@ -273,9 +298,9 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
             ),
           ),
           const SizedBox(width: 6),
-          const Expanded(
+          Expanded(
             child: Text(
-              'Este computador · Área de Trabalho',
+              'Este computador · Tela ${widget.localDisplayIndex + 1}',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 13,
@@ -378,12 +403,125 @@ class _QuadLocalCellDesktopState extends State<QuadLocalCellDesktop> {
         ],
       );
     }
+    // Build 33: captura clicável e arrastável. Camada sobre a
+    // imagem com as pastas/arquivos REAIS da Área de Trabalho em
+    // grade (coluna a coluna, como os ícones do Windows): passar
+    // o mouse mostra o nome, clicar seleciona, dois cliques abrem
+    // a pasta e ARRASTAR a pasta leva para o quadrado remoto
+    // (mesmo payload da vista de pastas). Não é print morto.
     return Container(
       color: Colors.black,
-      child: RawImage(
-        image: _capture,
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.high,
+      child: LayoutBuilder(builder: (context, constraints) {
+        final img = _capture!;
+        final scale = (constraints.maxWidth / img.width)
+            .clamp(0.0, constraints.maxHeight / img.height);
+        final w = img.width * scale;
+        final h = img.height * scale;
+        final dx = (constraints.maxWidth - w) / 2;
+        final dy = (constraints.maxHeight - h) / 2;
+        return Stack(children: [
+          Positioned(
+            left: dx,
+            top: dy,
+            width: w,
+            height: h,
+            child: RawImage(
+              image: img,
+              fit: BoxFit.fill,
+              filterQuality: FilterQuality.high,
+            ),
+          ),
+          Positioned(
+            left: dx,
+            top: dy,
+            width: w,
+            height: h,
+            child: _buildCaptureOverlay(w, h),
+          ),
+        ]);
+      }),
+    );
+  }
+
+  // Build 33: camada clicável/arrastável sobre a captura real.
+  // Cada célula é uma pasta/arquivo real da Área de Trabalho
+  // (nome no hover/seleção); arrastar envia aquele caminho de
+  // verdade para o quadrado remoto onde soltar.
+  Widget _buildCaptureOverlay(double w, double h) {
+    if (_entries.isEmpty) return const SizedBox.shrink();
+    const cellW = 92.0;
+    const cellH = 104.0;
+    final rows = (h / cellH).floor().clamp(1, 12);
+    return Stack(children: [
+      for (var i = 0; i < _entries.length; i++)
+        if ((i ~/ rows) * cellW + cellW <= w)
+          Positioned(
+            left: (i ~/ rows) * cellW + 4,
+            top: (i % rows) * cellH + 4,
+            width: cellW - 8,
+            height: cellH - 8,
+            child: _buildOverlayEntry(_entries[i]),
+          ),
+    ]);
+  }
+
+  Widget _buildOverlayEntry(FileSystemEntity entry) {
+    final isDir = entry is Directory;
+    final name = _nameOf(entry.path);
+    final selected = _selectedPath == entry.path;
+    return Draggable<MrQuadDragPayload>(
+      data: MrQuadDragPayload(widget.index, localPaths: [entry.path]),
+      feedback: Material(
+        color: Colors.transparent,
+        child: Container(
+          padding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: MyTheme.hudPanel2,
+            border: Border.all(color: MyTheme.accent),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text('Enviar "$name"',
+              style: const TextStyle(color: Colors.white, fontSize: 12)),
+        ),
+      ),
+      child: Tooltip(
+        message: name,
+        child: GestureDetector(
+          onTap: () => setState(() => _selectedPath = entry.path),
+          onDoubleTap: isDir
+              ? () => setState(() => _showFolders = true)
+              : null,
+          child: Container(
+            decoration: BoxDecoration(
+              color: selected
+                  ? Colors.white.withOpacity(0.22)
+                  : Colors.transparent,
+              border: Border.all(
+                color: selected
+                    ? Colors.white.withOpacity(0.8)
+                    : Colors.white.withOpacity(0.0),
+              ),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: selected
+                ? Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 2),
+                      color: Colors.black.withOpacity(0.65),
+                      child: Text(name,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 10),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center),
+                    ),
+                  )
+                : null,
+          ),
+        ),
       ),
     );
   }
@@ -751,7 +889,74 @@ class _MrDesktopCapture {
     _excluded = false;
   }
 
-  _MrShot? capture() {
+  /// Build 33: telas físicas via EnumDisplayMonitors. Principal
+  /// vira Tela 1; as outras seguem a ordem do Windows.
+  static List<MrLocalDisplay> displays() {
+    if (!Platform.isWindows) {
+      return const [MrLocalDisplay(0, 0, 0, 1920, 1080, true)];
+    }
+    try {
+      final user32 = DynamicLibrary.open('user32.dll');
+      final found = <MrLocalDisplay>[];
+      final callback = NativeCallable<
+          Int32 Function(IntPtr, IntPtr, Pointer<Int32>, IntPtr)>.isolateLocal(
+        (int hMonitor, int hdc, Pointer<Int32> rect, int data) {
+          // MONITORINFO: cbSize, rcMonitor(4), rcWork(4), dwFlags.
+          final info = Pointer<Uint8>.fromAddress(
+              DynamicLibrary.open('kernel32.dll')
+                  .lookupFunction<IntPtr Function(Uint32, IntPtr),
+                      int Function(int, int)>('GlobalAlloc')(0, 40));
+          if (info.address != 0) {
+            ByteData.sublistView(info.asTypedList(40))
+                .setUint32(0, 40, Endian.little);
+            final ok = user32.lookupFunction<
+                Int32 Function(IntPtr, Pointer<Uint8>),
+                int Function(int, Pointer<Uint8>)>(
+                'GetMonitorInfoW')(hMonitor, info);
+            if (ok != 0) {
+              final d = ByteData.sublistView(info.asTypedList(40));
+              final left = d.getInt32(4, Endian.little);
+              final top = d.getInt32(8, Endian.little);
+              final right = d.getInt32(12, Endian.little);
+              final bottom = d.getInt32(16, Endian.little);
+              final flags = d.getUint32(36, Endian.little);
+              found.add(MrLocalDisplay(found.length, left, top,
+                  right - left, bottom - top, flags & 1 != 0));
+            }
+            DynamicLibrary.open('kernel32.dll')
+                .lookupFunction<IntPtr Function(IntPtr),
+                    int Function(int)>('GlobalFree')(info.address);
+          }
+          return 1;
+        },
+        exceptionalReturn: 0,
+      );
+      user32.lookupFunction<
+          Int32 Function(IntPtr, IntPtr,
+              Pointer<NativeFunction<Int32 Function(IntPtr, IntPtr, Pointer<Int32>, IntPtr)>>,
+              IntPtr),
+          int Function(
+              int,
+              int,
+              Pointer<NativeFunction<Int32 Function(IntPtr, IntPtr, Pointer<Int32>, IntPtr)>>,
+              int)>(
+          'EnumDisplayMonitors')(0, 0, callback.nativeFunction, 0);
+      callback.close();
+      if (found.isEmpty) {
+        return const [MrLocalDisplay(0, 0, 0, 1920, 1080, true)];
+      }
+      found.sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0));
+      return [
+        for (var i = 0; i < found.length; i++)
+          MrLocalDisplay(i, found[i].x, found[i].y, found[i].width,
+              found[i].height, found[i].primary)
+      ];
+    } catch (_) {
+      return const [MrLocalDisplay(0, 0, 0, 1920, 1080, true)];
+    }
+  }
+
+  _MrShot? capture([int displayIndex = 0]) {
     if (!Platform.isWindows || !_excludeOwnWindow()) return null;
     var screenDc = 0;
     var memDc = 0;
@@ -761,10 +966,15 @@ class _MrDesktopCapture {
     try {
       final getMetrics = _user32.lookupFunction<Int32 Function(Int32),
           int Function(int)>('GetSystemMetrics');
-      final x = getMetrics(_smXVirtualScreen);
-      final y = getMetrics(_smYVirtualScreen);
-      final width = getMetrics(_smCxVirtualScreen);
-      final height = getMetrics(_smCyVirtualScreen);
+      // Build 33: SÓ a tela escolhida, cheia e nítida. Antes era
+      // a tela virtual inteira (as 3 compostas pequeninas, como
+      // print — foto dele 01/01 09:11).
+      final telas = displays();
+      final tela = telas[displayIndex.clamp(0, telas.length - 1)];
+      final x = tela.x;
+      final y = tela.y;
+      final width = tela.width;
+      final height = tela.height;
       if (width <= 0 || height <= 0) return null;
       final getDc = _user32.lookupFunction<IntPtr Function(IntPtr),
           int Function(int)>('GetDC');
