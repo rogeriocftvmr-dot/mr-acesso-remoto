@@ -19,6 +19,15 @@
 // montados em Offstage e a GlobalKey de cada quadrado preserva a sessão
 // na troca de lugar (mesmo truque do Painel DVR, dvr_panel_page.dart).
 //
+// Build 34: fluxo igual ao Painel DVR, um de cada vez por
+// quadrado. Quadrado vazio dá duas opções claras: "Escolher
+// cliente" (lista de clientes cadastrados do técnico, muitos,
+// com busca e "Cadastrar cliente novo" nome+ID no mesmo
+// cadastro do DVR, sem duplicar; senha pedida uma vez dentro do
+// quadrado e guardada pelo mecanismo de senha lembrada, depois
+// entra direto) ou "Abrir tela local" (Tela 1/2/3, build 33).
+// Outro quadrado escolhe outro cliente ou outra tela local.
+//
 // Copiar numa tela e colar na outra: ao abrir, liga
 // allow-sync-clipboard-between-sessions e devolve o valor anterior ao
 // fechar (igual ao quad do celular). Pasta/arquivo entre quadrados
@@ -520,10 +529,25 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Clique para escolher a tela',
+                'Escolha um cliente ou a tela local',
                 style: TextStyle(color: Colors.grey[400], fontSize: 13),
               ),
               const SizedBox(height: 12),
+              // Build 34: duas opcoes claras, um de cada vez.
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: MyTheme.accent,
+                      foregroundColor: Colors.black,
+                    ),
+                    icon: const Icon(Icons.store, size: 18),
+                    label: const Text('Escolher cliente'),
+                    onPressed: () => _openChooser(index),
+                  ),
               // Build 29: quarta tela local opcional. Escura, com
               // a Area de Trabalho/pastas deste PC; nunca a
               // propria tela/quad em espelho infinito.
@@ -537,10 +561,12 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                 icon: const Icon(Icons.folder_open, size: 18),
                 label: const Text('Abrir tela local'),
                 onPressed: () => _openLocalChooser(index),
+                  ),
+                ],
               ),
               const SizedBox(height: 4),
               Text(
-                'Área de Trabalho e pastas deste computador',
+                'Cliente cadastrado entra direto · tela local é deste computador',
                 style: TextStyle(color: Colors.grey[500], fontSize: 12),
               ),
             ],
@@ -636,6 +662,12 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
   }
 
   Future<void> _openChooserInner(int index) async {
+    // Lista sempre fresca do cadastro do DVR (mesmo cadastro,
+    // sem duplicar): cliente cadastrado no Painel DVR ou aqui
+    // aparece na hora, para o tecnico com muitos clientes.
+    await _loadRegistered();
+    if (!mounted) return;
+    var busca = '';
     final chosen = await showModalBottomSheet<QuadSlotSpec>(
       context: context,
       backgroundColor: const Color(0xFF1A1A1A),
@@ -649,7 +681,17 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
         maxHeight: MediaQuery.of(context).size.height * 0.6,
       ),
       builder: (context) {
-        return SafeArea(
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final termo = busca.trim().toLowerCase();
+            final clientes = _registered
+                .where((c) =>
+                    termo.isEmpty ||
+                    c.name.toLowerCase().contains(termo) ||
+                    c.id.contains(termo.replaceAll(' ', '')) ||
+                    c.note.toLowerCase().contains(termo))
+                .toList();
+            return SafeArea(
           child: ListView(
             shrinkWrap: true,
             children: [
@@ -664,6 +706,77 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                   icon: const Icon(Icons.close, color: Colors.white),
                   label: const Text('Fechar',
                       style: TextStyle(color: Colors.white)),
+                ),
+              ),
+              const ListTile(
+                title: Text(
+                  'Clientes cadastrados',
+                  style: TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  'Escolha quem entra neste quadrado. Outro quadrado, outro cliente.',
+                  style: TextStyle(color: Colors.grey),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TextField(
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    hintText: 'Buscar cliente pelo nome ou ID',
+                    hintStyle: TextStyle(color: Colors.grey),
+                    prefixIcon: Icon(Icons.search, color: Colors.grey),
+                  ),
+                  onChanged: (v) => setSheetState(() => busca = v),
+                ),
+              ),
+              for (final client in clientes)
+                ListTile(
+                  leading: const Icon(Icons.store, color: Colors.white70),
+                  title: Text(
+                    client.name,
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  subtitle: Text(
+                    '${client.displayId} · entra direto, senha guardada',
+                    style: const TextStyle(color: Colors.grey),
+                  ),
+                  onTap: () => Navigator.of(context).pop(QuadSlotSpec(
+                    peerId: client.id,
+                    peerName: client.name,
+                  )),
+                ),
+              if (clientes.isEmpty)
+                ListTile(
+                  title: Text(
+                    _registered.isEmpty
+                        ? 'Nenhum cliente cadastrado ainda. Cadastre o primeiro abaixo.'
+                        : 'Nenhum cliente com esse nome ou ID.',
+                    style: const TextStyle(color: Colors.grey),
+                  ),
+                ),
+              ListTile(
+                leading: const Icon(Icons.person_add, color: Colors.white70),
+                title: const Text(
+                  'Cadastrar cliente novo',
+                  style: TextStyle(color: Colors.white),
+                ),
+                subtitle: const Text(
+                  'Nome e ID. A senha é pedida uma vez ao abrir e fica guardada.',
+                  style: TextStyle(color: Colors.grey),
+                ),
+                // peerId especial: cadastra e ja coloca neste quadrado.
+                onTap: () => Navigator.of(context).pop(const QuadSlotSpec(
+                  peerId: '__cadastrar__',
+                  peerName: '',
+                )),
+              ),
+              const ListTile(
+                title: Text(
+                  'Cliente da sessão atual',
+                  style: TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.bold),
                 ),
               ),
               for (var m = 0; m < widget.displayCount; m++)
@@ -758,43 +871,34 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
                     displayIndex: tela.index,
                   )),
                 ),
-              if (_registered.isNotEmpty)
-                const ListTile(
-                  title: Text(
-                    'Clientes cadastrados',
-                    style: TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              for (final client in _registered)
-                ListTile(
-                  leading: const Icon(Icons.store, color: Colors.white70),
-                  title: Text(
-                    client.name,
-                    style: const TextStyle(color: Colors.white),
-                  ),
-                  subtitle: Text(
-                    client.displayId,
-                    style: const TextStyle(color: Colors.grey),
-                  ),
-                  onTap: () => Navigator.of(context).pop(QuadSlotSpec(
-                    peerId: client.id,
-                    peerName: client.name,
-                  )),
-                ),
-              if (_registered.isEmpty)
-                const ListTile(
-                  title: Text(
-                    'Nenhum cliente cadastrado no Painel DVR ainda.',
-                    style: TextStyle(color: Colors.grey),
-                  ),
-                ),
             ],
           ),
+            );
+          },
         );
       },
     );
     if (chosen != null && mounted) {
+      if (chosen.peerId == '__cadastrar__') {
+        final novo = await _registerClientDialog();
+        if (novo == null || !mounted) return;
+        // Sem duplicar: ID ja cadastrado usa o cadastro que existe.
+        final existente =
+            _registered.where((c) => c.id == novo.id).toList();
+        final cliente = existente.isNotEmpty ? existente.first : novo;
+        if (existente.isEmpty) {
+          final lista = await _registry.add(novo);
+          if (mounted) setState(() => _registered = lista);
+        }
+        _localSlots.remove(index);
+        // Ja entra neste quadrado; a senha e pedida uma vez
+        // dentro dele e guardada, depois entra direto.
+        _model.setSlot(
+          index,
+          QuadSlotSpec(peerId: cliente.id, peerName: cliente.name),
+        );
+        return;
+      }
       if (chosen.peerId.isEmpty) {
         // Tela local em qualquer quadrado livre dos 8.
         _model.setSlot(index, null);
@@ -816,5 +920,85 @@ class _QuadPageDesktopState extends State<QuadPageDesktop> {
       }
       _model.setSlot(index, chosen);
     }
+  }
+
+  /// Build 34: cadastrar cliente sem sair do quad, no MESMO
+  /// cadastro do Painel DVR (nome + ID). A senha nunca fica em
+  /// texto no cadastro: e pedida uma vez dentro do quadrado ao
+  /// conectar e guardada pelo mecanismo de senha lembrada;
+  /// depois o cliente entra direto, sem pedir de novo.
+  Future<DvrClient?> _registerClientDialog() async {
+    final nomeCtrl = TextEditingController();
+    final idCtrl = TextEditingController();
+    String? erro;
+    final cliente = await showDialog<DvrClient>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF1A1A1A),
+          title: const Text('Cadastrar cliente',
+              style: TextStyle(color: Colors.white)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nomeCtrl,
+                autofocus: true,
+                style: const TextStyle(color: Colors.white),
+                decoration: const InputDecoration(
+                  labelText: 'Nome do cliente',
+                  hintText: 'Loja 1 — Centro',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: idCtrl,
+                style: const TextStyle(color: Colors.white),
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'ID do cliente',
+                  hintText: '36 569 852',
+                  helperText:
+                      'A senha é pedida uma vez ao abrir neste quadrado e fica guardada. Depois entra direto.',
+                ),
+              ),
+              if (erro != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(erro!,
+                      style: const TextStyle(color: Colors.redAccent)),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final nome = nomeCtrl.text.trim();
+                final id = DvrClientRegistry.normalizeId(idCtrl.text);
+                if (nome.isEmpty) {
+                  setDialogState(() => erro = 'Escreva o nome do cliente.');
+                  return;
+                }
+                if (!DvrClientRegistry.isValidId(id)) {
+                  setDialogState(
+                      () => erro = 'Confira o ID do cliente (só números).');
+                  return;
+                }
+                Navigator.of(context)
+                    .pop(DvrClient(id: id, name: nome, selected: true));
+              },
+              child: const Text('Cadastrar e abrir'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nomeCtrl.dispose();
+    idCtrl.dispose();
+    return cliente;
   }
 }
