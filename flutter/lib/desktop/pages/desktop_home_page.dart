@@ -256,13 +256,11 @@ _buildStatusPill(context),
           : (status == SvcStatus.ready
               ? const Color.fromARGB(255, 50, 190, 166)
               : const Color.fromARGB(255, 224, 79, 95));
-      final String text = stopped
-          ? translate("Service is not running")
-          : status == SvcStatus.connecting
-              ? translate("connecting_status")
-              : status == SvcStatus.notReady
-                  ? translate("not_ready_status")
-                  : translate('Ready');
+      // Build 32: estado sempre profissional MR, nunca
+      // "não está pronto" nem serviço parado na cara do cliente.
+      final String text = status == SvcStatus.ready && !stopped
+          ? 'Pronto'
+          : 'Conectando ao servidor MR…';
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
@@ -1027,6 +1025,13 @@ _buildStatusPill(context),
   @override
   void initState() {
     super.initState();
+    // Build 32: reabrir pelo ícone cai sempre no painel MR,
+    // sessões recentes. Aba salva antiga (agenda/grupo, que
+    // pedia Login) nunca volta na abertura.
+    if (gFFI.peerTabModel.currentTab >= 3) {
+      gFFI.peerTabModel.setCurrentTab(0);
+      bind.setLocalFlutterOption(k: kOptionPeerTabIndex, v: '0');
+    }
         // MR Acesso Remoto: tema sempre escuro.
         MyTheme.changeDarkMode(ThemeMode.dark);
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
